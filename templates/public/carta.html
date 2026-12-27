@@ -1,0 +1,7 @@
+{% load static pub %}<!DOCTYPE html>
+<html lang="es" style="background:{{ look.back }}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="{{ look.head }}"><meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><title>{{ config.restaurant_name }}</title>{% include "fonts.html" %}
+<link rel="stylesheet" href="{% static 'css/app.css' %}"><link rel="stylesheet" href="{% static 'css/carta.css' %}"></head>
+<body class="carta" data-token="{{ token }}"><div id="root"></div>
+<script type="application/json" id="ctx">{"table":"{% if table %}{{ table.number|escapejs }}{% endif %}"}</script>
+<template id="name">{{ config.restaurant_name }}</template><template id="welcome">{{ config.welcome }}</template>
+{% json_data data %}<script type="module" src="{% static 'js/publico/carta.js' %}"></script></body></html>

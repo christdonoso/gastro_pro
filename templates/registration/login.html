@@ -1,0 +1,13 @@
+{% load static %}<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Entrar</title>{% include "fonts.html" %}<link rel="stylesheet" href="{% static 'css/app.css' %}"></head>
+<body style="display:grid;place-items:center;min-height:100dvh;padding:18px">
+<main class="card stack" style="width:min(100%,390px);padding:28px;gap:18px;box-shadow:var(--sh-l)">
+<div class="logo" style="padding:0"><b><svg class="i" viewBox="0 0 24 24"><path d="M12 21a9 9 0 100-18 9 9 0 000 18M12 16a4 4 0 100-8 4 4 0 000 8"/></svg></b><span>Gestión del restaurante<small>Ingresa para comenzar tu turno</small></span></div>
+{% if blocked %}<p class="note amber">Tu usuario aún no tiene un rol asignado. Pídele a un administrador que lo configure en Ajustes.</p>
+<form method="post" action="/salir/">{% csrf_token %}<button class="btn full">Entrar con otro usuario</button></form>
+{% else %}<form method="post" class="stack">{% csrf_token %}<input type="hidden" name="next" value="{{ next }}">
+{% if form.errors %}<p class="note red" role="alert">Usuario o contraseña incorrectos.</p>{% endif %}
+<label class="field"><span>Usuario</span><input class="in" name="username" autocomplete="username" autocapitalize="none" required autofocus></label>
+<label class="field"><span>Contraseña</span><input class="in" name="password" type="password" autocomplete="current-password" required></label>
+<button class="btn pri lg full">Entrar</button></form>{% endif %}
+</main></body></html>

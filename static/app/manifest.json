@@ -1,0 +1,2 @@
+{"name": "Comandero", "short_name": "Comandero", "start_url": "/comandero/", "scope": "/", "display": "standalone", "background_color": "#ffffff", "theme_color": "#ffffff", "lang": "es",
+ "icons": [{"src": "icono.png", "sizes": "512x512", "type": "image/png", "purpose": "any"}]}

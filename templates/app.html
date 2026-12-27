@@ -1,0 +1,21 @@
+{% load static %}<!DOCTYPE html>
+<html lang="es"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#ffffff">
+<title>{{ config.restaurant_name }}</title>
+{% include "fonts.html" %}
+<link rel="manifest" href="{% static 'app/manifest.json' %}"><link rel="apple-touch-icon" href="{% static 'app/icono.png' %}">
+<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Comandero">
+<link rel="stylesheet" href="{% static 'css/app.css' %}">
+<link rel="modulepreload" href="{% static 'js/core.js' %}">
+</head><body>
+<div id="app"><nav id="side" class="side" aria-label="Secciones"></nav>
+<div class="main">
+<div id="net" class="net" role="alert" hidden>Sin conexión. Lo que escribiste sigue guardado en este equipo.</div>
+<header id="top" class="top"><h1 id="title" class="grow cut"></h1>
+<button id="gear" class="btn icon sm" data-do="gear" aria-label="Configuración" title="Configuración"></button>
+<button class="row" data-do="user" aria-label="Mi cuenta"><span class="hide-m right"><strong id="who" class="strong small"></strong><br><span id="role" class="small mute"></span></span><span id="avatar" class="avatar"></span></button></header>
+<main id="view" class="view"></main></div></div>
+<nav id="tabs" class="tabbar" aria-label="Accesos rápidos"></nav>
+{{ me|json_script:"me" }}{{ config|json_script:"config" }}
+<script type="module" src="{% static 'js/app.js' %}"></script>
+</body></html>
