@@ -70,9 +70,16 @@ class Survey(models.Model):
     order = models.ForeignKey('salon.Order', on_delete=models.CASCADE, related_name='surveys')
     seat = models.PositiveSmallIntegerField(null=True)  # una opinión por cuenta; vacío = toda la mesa
     rating = models.PositiveSmallIntegerField()
+    service = models.PositiveSmallIntegerField(null=True)  # la atención, aparte de la comida y los tiempos; opcional
     comment = models.CharField(max_length=500, blank=True)
     at = models.DateTimeField(auto_now_add=True)
     resolved = models.BooleanField(default=False)
 
+    LOW = models.Q(rating__lte=3) | models.Q(service__lte=3)
+
     class Meta:
         ordering = ('-id',)
+
+    @property
+    def low(self):
+        return min(self.rating, self.service or 5) <= 3

@@ -14,8 +14,8 @@ from apps.crm.models import Coupon, Customer
 from apps.finance.models import Deposit
 from apps.menu.models import Category, Modifier, ModifierGroup, Product, Promotion, Station
 from apps.purchasing.models import Bill, PurchaseOrder, Supplier
-from apps.salon.models import Booking, Line, Order, Register, Room, Table
-from apps.sales.models import CashSession, Sale, TipPayout
+from apps.salon.models import Booking, Line, Order, PriceRequest, Register, Room, Table
+from apps.sales.models import CashSession, Sale, SaleLine, TipPayout
 from apps.sales.services import clean_rut, split
 from apps.stock.models import Ingredient, Lot, Movement, RecipeLine, Warehouse
 from apps.stock.services import move, refresh_availability
@@ -69,6 +69,9 @@ class Base(TestCase):
     def send(self, items, key='k1', table=None, role='GARZON', status=200, **extra):
         items = [{'product': p.pk, 'qty': q, **(rest[0] if rest else {})} for p, q, *rest in items]
         return self.post('orders/send', {'table': (table or self.table).pk, 'items': items, 'key': key, 'guests': 2, **extra}, role, status)
+
+    def deliver(self):
+        Line.objects.filter(status__in=Line.PENDING).update(status=Line.SERVED)
 
     def open_cash(self, opening=0):
         CashSession.objects.all().delete()
@@ -289,11 +292,245 @@ class Checkout(Base):
         self.post('cash', {'action': 'close', 'counted': 1}, 'CAJA', 400)
         self.pay(order['id'], 11001, method='cash', tip=1001)
         self.post('cash', {'action': 'move', 'kind': 'petty', 'amount': 2000, 'note': 'Hielo'}, 'CAJA')
+        self.deliver()
         self.assertIsNone(self.post('cash', {'action': 'close', 'counted': 19000}, 'CAJA')['history'][0]['expected'])
         session = CashSession.objects.get()
         self.assertEqual((session.expected, session.counted), (19001, 19000))
         self.assertEqual(sum(t.amount for t in TipPayout.objects.all()), 1001)
         self.assertEqual({t.pool: t.amount for t in TipPayout.objects.all()}, {'floor': 701, 'back': 300})
+
+    def test_undelivered_orders_block_close(self):
+        """Una mesa pagada sin entregar no pasa a la jornada siguiente ni queda pegada en los monitores."""
+        order, closing = self.send([(self.steak, 1), (self.beer, 1)]), {'action': 'close', 'counted': 0}
+        self.pay(order['id'], 13001)
+        beer = Line.objects.get(product=self.beer)
+        self.post('kitchen/advance', {'lines': [beer.pk], 'status': 'ready'}, 'COCINA')
+        self.assertIn('Mesa 1', self.post('cash', closing, 'CAJA', 400)['error'])
+        late, = self.get('cash', 'CAJA')['registers'][0]['session']['undelivered']
+        self.assertEqual((late['id'], [l['state'] for l in late['lines']]), (order['id'], ['En espera', 'Listo']))
+        self.post('salon/serve', {'lines': [beer.pk]}, 'GARZON')
+        self.post('cash', {'action': 'settle', 'order': order['id']}, 'COCINA', 403)
+        live = self.send([(self.beer, 1)], 'k2', self.other)
+        self.post('cash', {'action': 'settle', 'order': live['id']}, 'CAJA', 400)  # una cuenta abierta la entrega el salón
+        self.post('cash', {'action': 'settle', 'order': order['id']}, 'CAJA')
+        self.pay(live['id'], 3001, 'p2')
+        self.post('cash', {'action': 'settle', 'order': live['id']}, 'CAJA')
+        self.assertEqual(self.get('kitchen')['tickets'], [])
+        self.meat.refresh_from_db()
+        self.assertEqual(self.meat.stock, 1800)  # lo confirmado en caja también descuenta bodega
+        self.post('cash', closing, 'CAJA')
+
+    def test_held_courses_reach_kitchen_when_paid(self):
+        dessert = Product.objects.create(name='Flan', price=1000, category=self.steak.category, station=self.steak.station, course=3)
+        order = self.send([(self.steak, 1), (dessert, 1)], hold=True)
+        self.assertEqual(sum(len(t['lines']) for t in self.get('kitchen')['tickets']), 1)
+        self.pay(order['id'], 11000)
+        self.assertEqual(sum(len(t['lines']) for t in self.get('kitchen')['tickets']), 2)
+
+    def test_void_notice_does_not_reach_next_day(self):
+        order = self.send([(self.steak, 1), (self.beer, 1)])
+        steak = next(l['id'] for l in order['lines'] if l['name'] == 'Bistec')
+        self.post(f'lines/{steak}/void', {'reason': 'Error'}, 'GARZON')
+        self.assertTrue(self.get('kitchen?area=cocina')['tickets'])
+        self.pay(order['id'], 3001)
+        self.deliver()
+        self.post('cash', {'action': 'close', 'counted': 0}, 'CAJA')
+        self.assertEqual(self.get('kitchen?area=cocina')['tickets'], [])
+
+    def served(self, items, key='k1', **extra):
+        order = self.send(items, key, **extra)
+        ids = [l['id'] for l in order['lines']]
+        self.post('kitchen/advance', {'lines': ids, 'status': 'ready'}, 'COCINA')
+        self.post('salon/serve', {'lines': ids}, 'GARZON')
+        return order['id'], ids
+
+    def test_return_and_remake(self):
+        """Se devuelve una de dos: se repone por el mismo precio, lo devuelto es merma y la caja espera la entrega."""
+        order, (line,) = self.served([(self.steak, 2, {'note': 'Sin sal'})])
+        self.post(f'lines/{line}/return', {'reason': '', 'remake': True}, 'GARZON', 400)
+        self.post(f'lines/{line}/return', {'reason': 'Frío', 'remake': True, 'qty': 3}, 'GARZON', 400)
+        out = self.post(f'lines/{line}/return', {'reason': 'Frío', 'remake': True, 'qty': 1}, 'GARZON')['order']
+        self.assertEqual((out['due'], [(l['qty'], l['status'], l['remake']) for l in out['lines']]), (20000, [(1, 'served', ''), (1, 'sent', 'Frío')]))
+        self.assertEqual([(v['qty'], v['returned'], v['reason']) for v in out['voided']], [(1, True, 'Frío')])
+        ticket, = self.get('kitchen?area=cocina')['tickets']
+        self.assertEqual([(l['remake'], l['note']) for l in ticket['lines']], [('Frío', 'Sin sal')])
+        self.meat.refresh_from_db()
+        self.assertEqual(self.meat.stock, 1600)  # devolver no mueve stock: solo cambia de consumo a merma
+        moves = {k: sum(m.quantity for m in Movement.objects.filter(ingredient=self.meat, kind=k)) for k in ('sale', 'waste')}
+        self.assertEqual((moves, Movement.objects.filter(kind='waste').first().reason), ({'sale': -200, 'waste': -200}, 'return'))
+        self.pay(order, 20000)
+        self.assertIn('sin entregar', self.post('cash', {'action': 'close', 'counted': 0}, 'CAJA', 400)['error'])
+        new = out['lines'][1]['id']
+        self.post('kitchen/advance', {'lines': [new], 'status': 'ready'}, 'COCINA')
+        self.meat.refresh_from_db()
+        self.assertEqual(self.meat.stock, 1400)
+        self.post('salon/serve', {'lines': [new]}, 'GARZON')
+        self.assertEqual(self.get('kitchen/metrics')['returned'], 1)
+        self.post('cash', {'action': 'close', 'counted': 0}, 'CAJA')
+
+    def test_return_without_charge(self):
+        order, (steak, beer) = self.served([(self.steak, 1), (self.beer, 1)])
+        self.post(f'lines/{steak}/return', {'reason': 'No le gustó'}, 'GARZON', 403)  # dejar de cobrar exige permiso
+        out = self.post(f'lines/{steak}/return', {'reason': 'No le gustó', 'restock': True})['order']
+        self.assertEqual((out['due'], len(out['lines'])), (3001, 1))
+        self.meat.refresh_from_db()
+        self.assertEqual((self.meat.stock, sum(m.quantity for m in Movement.objects.filter(ingredient=self.meat, kind='sale'))), (2000, 0))
+        self.post(f'lines/{steak}/return', {'reason': 'Otra vez'}, status=400)
+        item = [{'line': beer, 'qty': 1}]
+        self.send([(self.beer, 1)], 'k2')
+        self.pay(order, 3001, 'p1', mode='items', items=item)
+        waiting = Line.objects.get(status='sent').pk
+        self.assertIn('anúlalo', self.post(f'lines/{waiting}/return', {'reason': 'x', 'remake': True}, status=400)['error'])
+
+    def test_return_counts_as_waste_when_stock_moves_on_payment(self):
+        Config.objects.update(consume_on='paid')
+        cache.clear()
+        _, (line,) = self.served([(self.steak, 1)])
+        self.post(f'lines/{line}/return', {'reason': 'Frío'})
+        self.meat.refresh_from_db()
+        self.assertEqual((self.meat.stock, Movement.objects.filter(kind='waste', reason='return').exists()), (1800, True))
+
+    def test_refund_one_paid_unit(self):
+        """Dos platos pagados con propina y dos medios: se devuelve uno y todo queda cuadrado."""
+        order, (line,) = self.served([(self.steak, 2)])
+        sale = self.pay(order, [{'method': 'debit', 'amount': 15000}, {'method': 'cash', 'amount': 7000}], tip=2000)['sale']
+        data = {'reason': 'Frío', 'qty': 1, 'method': 'cash', 'sale': sale}
+        self.post(f'lines/{line}/return', data, 'GARZON', 403)
+        self.post(f'lines/{line}/return', data, 'CAJA', 403)
+        quote = self.post(f'lines/{line}/return', {**data, 'reason': '', 'preview': True})
+        self.assertEqual((quote['amount'], quote['tip'], quote['methods']), (10000, 1000, [{'id': 'cash', 'method': 'Efectivo', 'amount': 7000}, {'id': 'debit', 'method': 'Débito', 'amount': 4000}]))
+        self.assertEqual((Sale.objects.get().total, Line.objects.count()), (22000, 1))  # calcular no cambia nada
+        self.post(f'lines/{line}/return', data)
+        out = self.get('sales')
+        row, = out['rows']
+        self.assertEqual((row['net'], row['tip'], row['total'], [p['amount'] for p in row['payments']], row['lines'][0]['qty'], row['refunds'][0]['amount']), (10000, 1000, 11000, [11000], 1, 10000))
+        self.assertEqual((out['summary']['net'], out['summary']['tips'], out['visits'][0]['total'], out['visits'][0]['refunded']), (10000, 1000, 11000, 11000))
+        self.assertEqual(sum(m.quantity for m in Movement.objects.filter(ingredient=self.meat, kind='waste')), -200)
+        self.post(f'lines/{line}/return', {'reason': 'Frío', 'tip': False})  # el último: se anula el cobro completo
+        sale = Sale.objects.get()
+        self.assertTrue(sale.voided_at)
+        self.assertEqual(self.get('sales')['summary']['net'], 0)
+        self.post(f'lines/{line}/return', {'reason': 'Frío'}, status=400)
+        self.post('cash', {'action': 'close', 'counted': 0}, 'CAJA')
+        self.assertEqual((CashSession.objects.get().expected, self.get(f'cash/{CashSession.objects.get().pk}')['refunded']), (10000, {'total': 22000, 'count': 2}))  # solo queda el fondo inicial
+
+    def test_refund_restores_points(self):
+        Config.objects.update(points_rate=10)
+        cache.clear()
+        eva = Customer.objects.create(name='Eva', phone='56911111111', points=5000)
+        order, (steak, beer) = self.served([(self.steak, 1), (self.beer, 1)])
+        self.post(f'orders/{order}/customer', {'phone': '911111111'}, 'GARZON')
+        self.pay(order, 8001, points=5000)
+        eva.refresh_from_db()
+        before = eva.points
+        self.assertEqual(before, 800)
+        out = self.post(f'lines/{beer}/return', {'reason': 'Frío'})
+        sale = Sale.objects.get()
+        used = round(5000 * 3001 / 13001)
+        self.assertEqual((out['amount'], sale.total, sale.points_used), (3001 - used, 8001 - out['amount'], 5000 - used))
+        eva.refresh_from_db()
+        self.assertEqual(eva.points, before + used - int(out['amount'] / 10))
+        self.post(f'sales/{sale.pk}/void', {'reason': 'Error'})
+        eva.refresh_from_db()
+        self.assertEqual(eva.points, 5000)  # anular el resto deja al cliente como al principio
+
+    def test_refund_of_split_payment(self):
+        """Un plato pagado a medias entre dos cobros devuelve a cada cobro lo suyo; la mesa sigue abierta sin deudas falsas."""
+        order, (steak, beer) = self.served([(self.steak, 1), (self.beer, 2)])
+        self.post(f'orders/{order}/price', {'kind': 'pct', 'value': 7, 'reason': 'Amigo'})
+        due = self.get('salon')['orders'][0]['due']
+        half = (due + 1) // 2
+        self.pay(order, half, 'a', mode='equal', parts=2)
+        self.post(f'lines/{steak}/return', {'reason': 'Frío', 'remake': True}, status=400)  # a medio pagar
+        self.pay(order, due - half, 'b')
+        self.send([(self.beer, 1)], 'k2')  # la mesa sigue pidiendo
+        fresh = self.post(f'lines/{beer}/return', {'reason': 'Frío', 'qty': 1})['order'] if Order.objects.get(pk=order).status == 'open' else None
+        self.assertIsNone(fresh)  # al pagar todo la mesa se liberó
+        self.post(f'lines/{beer}/return', {'reason': 'Frío', 'qty': 1})
+        self.post(f'lines/{steak}/return', {'reason': 'Frío'})
+        for sale in Sale.objects.filter(voided_at=None):
+            self.assertEqual((sale.total, sale.subtotal), (sum(p.amount for p in sale.payments.all()), sum(l.amount for l in sale.lines.all())))
+            self.assertEqual(sale.net, sum(l.net_amount for l in sale.lines.all()))
+        kept = Line.objects.get(pk=beer)
+        self.assertEqual((kept.qty, kept.paid, sum(s.total for s in Sale.objects.filter(voided_at=None))), (1, 3001 - round(3001 * .07), kept.paid))
+
+    def test_refund_on_open_table_leaves_no_debt(self):
+        order, (steak, beer) = self.served([(self.steak, 1), (self.beer, 2)])
+        self.post(f'orders/{order}/price', {'kind': 'pct', 'value': 7, 'reason': 'Amigo'})
+        line = next(l for l in self.get('salon')['orders'][0]['lines'] if l['id'] == beer)
+        self.pay(order, line['due'], 'a', mode='items', items=[{'line': beer, 'qty': 2}])
+        out = self.post(f'lines/{beer}/return', {'reason': 'Frío', 'qty': 1})['order']
+        self.assertEqual([(l['name'], l['due'], l['left']) for l in out['lines']], [('Bistec', 9300, 1), ('Cerveza', 0, 0)])
+
+    def test_paid_product_is_remade_for_free(self):
+        order, (line,) = self.served([(self.steak, 2)])
+        self.pay(order, 20000)
+        self.post(f'lines/{line}/return', {'reason': 'Frío', 'qty': 1, 'remake': True}, 'GARZON')
+        self.assertEqual((Sale.objects.get().total, sum(l.qty for l in Sale.objects.get().lines.all())), (20000, 2))
+        ticket, = self.get('kitchen?area=cocina')['tickets']
+        self.assertEqual([(l['qty'], l['status'], l['remake']) for l in ticket['lines']], [(1, 'sent', 'Frío')])
+        self.assertIn('sin entregar', self.post('cash', {'action': 'close', 'counted': 0}, 'CAJA', 400)['error'])
+        new = ticket['lines'][0]['id']
+        self.post('kitchen/advance', {'lines': [new], 'status': 'ready'}, 'COCINA')
+        self.post('salon/serve', {'lines': [new]}, 'GARZON')
+        self.meat.refresh_from_db()
+        self.assertEqual(self.meat.stock, 1400)
+        self.post('cash', {'action': 'close', 'counted': 0}, 'CAJA')
+        self.assertIn('ya cerró', self.post(f'lines/{line}/return', {'reason': 'Frío'}, status=400)['error'])
+
+    def test_refund_before_delivery_and_promotions(self):
+        order = self.send([(self.steak, 1), (self.beer, 1)])
+        self.pay(order['id'], 13001)
+        steak = next(l['id'] for l in order['lines'] if l['name'] == 'Bistec')
+        self.post(f'lines/{steak}/return', {'reason': 'x', 'remake': True}, status=400)
+        self.post(f'lines/{steak}/return', {'reason': 'Se demoró mucho'})
+        self.assertFalse(self.get('kitchen?area=cocina')['tickets'][0]['voided'][0]['seen'])  # cocina recibe el aviso
+        self.meat.refresh_from_db()
+        self.assertEqual(self.meat.stock, 2000)
+        promo = Promotion.objects.create(name='2x1', kind='2x1' if '2x1' in dict(Promotion.KINDS) else Promotion.TWO, value=0)
+        promo.products.add(self.beer)
+        other = self.send([(self.beer, 2)], 'k2', self.other)
+        self.pay(other['id'], 3001, 'p2')
+        beer = other['lines'][0]['id']
+        self.assertIn('promoción', self.post(f'lines/{beer}/return', {'reason': 'x', 'qty': 1}, status=400)['error'])
+        self.assertEqual(self.post(f'lines/{beer}/return', {'reason': 'x', 'qty': 2})['amount'], 3001)
+
+    def test_fix_sends_back_the_same_product(self):
+        """Un trago suave vuelve a la barra: mismo producto, mismo cobro, sin merma ni segundo consumo."""
+        RecipeLine.objects.create(product=self.beer, ingredient=self.tomato, quantity=100)
+        order, (line,) = self.served([(self.beer, 2)])
+        stock = lambda: Ingredient.objects.get(pk=self.tomato.pk).stock
+        before, data = stock(), {'fix': True, 'reason': 'Quedó suave', 'detail': 'Más alcohol', 'qty': 1}
+        self.post(f'lines/{line}/return', {**data, 'detail': ''}, 'GARZON', 400)
+        out = self.post(f'lines/{line}/return', data, 'GARZON')['order']
+        self.assertEqual((out['due'], out['voided'], [(l['qty'], l['status'], l['remake'], l['fix']) for l in out['lines']]), (6002, [], [(1, 'served', '', False), (1, 'sent', 'Más alcohol', True)]))
+        back = out['lines'][1]['id']
+        self.post(f'lines/{back}/void', {'reason': 'x'}, 'GARZON', 403)  # no sirve para saltarse el permiso de anular
+        self.assertEqual(self.get('kitchen?area=barra')['tickets'][0]['lines'][0]['fix'], True)
+        self.pay(order, 6002)
+        self.assertIn('sin entregar', self.post('cash', {'action': 'close', 'counted': 0}, 'CAJA', 400)['error'])
+        self.post('kitchen/advance', {'lines': [back], 'status': 'ready'}, 'COCINA')
+        self.post('salon/serve', {'lines': [back]}, 'GARZON')
+        out = self.post(f'lines/{line}/return', data, 'GARZON')['order']  # ya pagado: tampoco toca el cobro
+        self.assertEqual((stock(), Movement.objects.filter(kind='waste').count(), Sale.objects.get().total, out['due']), (before, 0, 6002, 0))
+        self.post('kitchen/advance', {'lines': [line], 'status': 'ready'}, 'COCINA')
+        self.post(f'lines/{line}/return', data, 'GARZON', 400)  # aún no se entrega
+        self.post('salon/serve', {'lines': [line]}, 'GARZON')
+        self.post('cash', {'action': 'close', 'counted': 0}, 'CAJA')
+
+    def test_fix_on_part_of_a_paid_line_and_refund_is_waste(self):
+        order, (line,) = self.served([(self.steak, 2)])
+        self.pay(order, 20000)
+        out = self.post(f'lines/{line}/return', {'fix': True, 'reason': 'Frío', 'detail': 'Calentar', 'qty': 1}, 'GARZON')['order']
+        self.assertEqual([(l['qty'], l['remake']) for l in out['lines']], [(2, 'Calentar (solo 1 de 2)')])
+        self.post(f'lines/{line}/return', {'reason': 'Ya no lo quiere'})
+        self.meat.refresh_from_db()
+        self.assertEqual((self.meat.stock, Movement.objects.filter(kind='waste').exists()), (1600, True))  # se preparó: no vuelve a bodega
+
+    def test_remake_cannot_be_voided_by_waiter(self):
+        order, (line,) = self.served([(self.steak, 1)])
+        out = self.post(f'lines/{line}/return', {'reason': 'Frío', 'remake': True}, 'GARZON')['order']
+        self.post(f"lines/{out['lines'][0]['id']}/void", {'reason': 'x'}, 'GARZON', 403)
 
     def test_required_checklist_blocks_close(self):
         Checklist.objects.filter(name='Cierre de cocina').update(required=True)
@@ -321,6 +558,7 @@ class Checkout(Base):
         self.pay(order['id'], 3001)
         self.assertIn('Cierre de cocina', self.post('cash', closing, 'CAJA', 400)['error'])
         self.sign('close')
+        self.deliver()
         self.post('cash', closing, 'CAJA')
         first = CashSession.objects.get()
         self.assertEqual([r['moment'] for r in self.get(f'cash/{first.pk}')['lists']], ['open', 'open', 'close', 'close'])
@@ -342,25 +580,47 @@ class Checkout(Base):
         self.sign('close')
         self.post('cash', {'action': 'close', 'counted': 0, 'register': Register.main().pk}, 'CAJA')
 
-    def test_forgotten_day_blocks_new_orders(self):
-        """Pasada la medianoche se sigue atendiendo; a la mañana siguiente solo se puede cobrar y cerrar."""
+    def test_shift_crosses_midnight(self):
+        """El turno no se corta ni se cierra solo: lo vendido de madrugada, e incluso a la mañana siguiente, es del día en que se abrió."""
+        self.open_cash()
         order = self.send([(self.beer, 1)])
         Checklist.objects.update(required=True)
         today = timezone.localtime().replace(minute=0, second=0, microsecond=0)
-        CashSession.objects.update(opened_at=today.replace(hour=20) - timedelta(days=1))
-        with patch('django.utils.timezone.now', return_value=today.replace(hour=1)):
-            self.assertTrue(self.get('salon')['cash_open'])
-            self.send([(self.beer, 1)], 'k2')
+        yesterday, opened = today.date() - timedelta(days=1), today.replace(hour=20) - timedelta(days=1)
+        CashSession.objects.update(opened_at=opened, day=yesterday)
+        Order.objects.update(opened_at=opened)
+        for hour, key in ((1, 'k2'), (10, 'k3')):
+            with patch('django.utils.timezone.now', return_value=today.replace(hour=hour)):
+                self.assertTrue(self.get('salon')['cash_open'])
+                self.send([(self.beer, 1)], key)
+        with patch('django.utils.timezone.now', return_value=today.replace(hour=2)):
+            self.pay(order['id'], 9003)
+            sold = self.get('sales?range=today')
+            self.assertEqual((sold['summary']['net'], sold['shift']['day']), (9003, str(yesterday)))
+            self.deliver()
             self.sign('close')
-        with patch('django.utils.timezone.now', return_value=today.replace(hour=10)):
-            state = self.get('salon')
-            self.assertEqual((state['cash_open'], state['shift']['overdue']), (False, True))
-            self.assertIn('jornada anterior', self.send([(self.beer, 1)], 'k3', status=400)['error'])
-            self.send([(self.beer, 1)], 'k4', table=self.other, status=400)
-            self.pay(order['id'], 6002)
-            self.post('cash', {'action': 'close', 'counted': 0}, 'CAJA')  # firmadas a la 1, valen para esta jornada
-            self.assertFalse(self.get('salon')['shift']['overdue'])
-            self.post('cash', {'action': 'open', 'opening': 0}, 'CAJA', 400)
+        with patch('django.utils.timezone.now', return_value=today.replace(hour=11)):
+            self.assertEqual(self.get('home')['today']['sales'], 9003)
+            self.assertEqual(self.get('salon')['shift']['long'], 0)
+            Config.objects.update(shift_hours=12)
+            self.assertEqual(self.get('salon')['shift']['long'], 15)
+            self.post('cash', {'action': 'close', 'counted': 0}, 'CAJA')
+        with patch('django.utils.timezone.now', return_value=today.replace(hour=12)):
+            self.assertEqual(self.get('sales?range=today')['summary']['net'], 0)
+            self.assertEqual(self.get('sales?range=yesterday')['summary']['net'], 9003)
+            self.assertEqual(self.get('finance/pnl?range=yesterday')['daily'][0]['value'], 7566)  # sin IVA
+            self.assertEqual(len(self.get('cash?range=yesterday')['history']), 1)
+            self.post('cash', {'action': 'open', 'opening': 0}, 'CAJA', 400)  # faltan las listas del día nuevo
+            self.sign('open')
+            self.post('cash', {'action': 'open', 'opening': 0}, 'CAJA')
+            self.assertEqual(CashSession.objects.order_by('pk').last().day, today.date())
+
+    def test_reopening_before_dawn_keeps_the_day(self):
+        today = timezone.localtime().replace(minute=0, second=0, microsecond=0)
+        self.open_cash()
+        CashSession.objects.update(opened_at=today - timedelta(days=1), day=today.date() - timedelta(days=1), closed_at=today.replace(hour=1))
+        with patch('django.utils.timezone.now', return_value=today.replace(hour=2)):
+            self.assertEqual(CashSession.objects.create(opened_by=User.objects.first()).day, today.date() - timedelta(days=1))
 
     def test_rut_and_split(self):
         self.assertEqual(clean_rut('76.086.428-5'), '76086428-5')
@@ -417,11 +677,42 @@ class CustomerFlow(Base):
 
     def test_booking_assigns_best_table_and_noshow(self):
         at = (timezone.localtime() + timedelta(hours=5)).isoformat()
-        one = self.post('bookings', {'name': 'Eva', 'party': 3, 'at': at, 'phone': '911112222'}, 'CAJA')
-        two = self.post('bookings', {'name': 'Leo', 'party': 3, 'at': at}, 'CAJA')
-        self.assertEqual((one['table'], two['table']), (self.table.pk, self.other.pk))
+        one = self.post('bookings', {'name': 'Eva', 'party': 3, 'at': at, 'phone': '911112222', 'source': 'instagram'}, 'CAJA')
+        two = self.post('bookings', {'name': 'Leo', 'party': 3, 'at': at, 'source': 'whatsapp'}, 'CAJA')
+        self.assertEqual((one['table'], two['table'], one['warn']), (self.table.pk, self.other.pk, ''))
+        self.assertIn('Eva', self.post('bookings', {**two, 'table': self.table.pk}, 'CAJA')['warn'])  # avisa, pero no lo impide
+        self.assertIn('canal', self.post('bookings', {'name': 'X', 'party': 3, 'at': at}, 'CAJA', 400)['error'])
         self.post(f'bookings/{one["id"]}/noshow', role='CAJA')
-        self.assertEqual(Booking.objects.filter(status='noshow').count(), 1)
+        self.post(f'bookings/{one["id"]}/seat', {'arrived': 2}, 'CAJA', 400)
+        self.post(f'bookings/{one["id"]}/restore', role='CAJA')
+        self.post(f'bookings/{one["id"]}/cancelled', {'reason': 'Avisó'}, 'CAJA')
+        self.post(f'bookings/{two["id"]}/noshow', role='CAJA')
+        self.assertEqual({(b['name'], b['status'], b['reason'], b['source']) for b in self.get('bookings?view=next')['rows']}, {('Eva', 'cancelled', 'Avisó', 'instagram'), ('Leo', 'noshow', '', 'whatsapp')})
+
+    def test_booking_from_arrival_to_goodbye(self):
+        """Llegan de a poco, se abre la mesa, se suman los atrasados, se cambian de mesa y al pagar la reserva termina."""
+        self.open_cash()
+        at = (timezone.localtime() + timedelta(minutes=10)).isoformat()
+        rows = [{'name': 'Ana', 'party': 4, 'at': at, 'phone': '9 1111 2222'}, {'name': 'Beto', 'party': 2, 'at': at}]
+        self.assertIn('Beto', self.post('bookings', {'source': 'whatsapp', 'rows': [rows[0], {**rows[1], 'party': 0}]}, 'GARZON', 400)['error'])
+        self.assertEqual(Booking.objects.count(), 0)  # todas o ninguna
+        ana = self.post('bookings', {'source': 'whatsapp', 'rows': rows}, 'GARZON')['rows'][0]
+        url, state = f'bookings/{ana["id"]}', lambda: next(b for b in self.get('bookings', 'GARZON')['rows'] if b['id'] == ana['id'])
+        self.assertEqual(self.post(f'{url}/arrived', {'count': 1}, 'GARZON')['arrived'], 1)
+        order = self.post(f'{url}/seat', {'table': self.table.pk, 'arrived': 2}, 'GARZON')
+        self.assertEqual((order['guests'], order['label'], state()['status'], state()['table']), (2, 'Ana', 'seated', self.table.pk))
+        self.post(f'orders/{order["id"]}/release', role='GARZON')  # abierta por error: vuelve a la lista
+        self.assertEqual((state()['status'], state()['arrived']), ('booked', 2))
+        order = self.post(f'{url}/seat', {'table': self.table.pk}, 'GARZON')
+        self.post(f'{url}/arrived', {'count': 4}, 'GARZON')
+        self.assertEqual(Order.objects.get(pk=order['id']).guests, 4)
+        self.post(f'orders/{order["id"]}/edit', {'guests': 5}, 'GARZON')
+        self.post(f'orders/{order["id"]}/move', {'table': self.other.pk}, 'GARZON')
+        self.assertEqual((state()['arrived'], state()['table']), (5, self.other.pk))
+        self.send([(self.beer, 1)], table=self.other)
+        self.pay(order['id'], 3001)
+        self.assertEqual(state()['status'], 'done')
+        self.assertEqual(self.clients['ADMIN'].get('/fila/x/').status_code, 404)
 
 
 class Management(Base):
@@ -672,7 +963,8 @@ class Paridad(Base):
         self.assertFalse([k for k in data['style'] if k.startswith('pop_')])
         self.post('menu/public', {'style': {'pop_days': [(now.weekday() + 1) % 7]}})
         self.assertIsNone(Client().get('/carta/estado').json()['popup'])
-        self.post('crud/product', {'id': self.steak.pk, 'tags': ['vegano'], 'i18n': {'fr': {'name': 'Bifteck'}}})
+        self.post('crud/product', {'id': self.steak.pk, 'tags': ['vegano'], 'i18n': {'en': {'name': 'Steak'}}})
+        self.post('crud/product', {'id': self.steak.pk, 'i18n': {'fr': {'name': 'Bifteck'}}}, status=400)  # solo inglés
         self.post('crud/product', {'id': self.steak.pk, 'tags': ['otro']}, status=400)
         self.post('crud/product', {'id': self.steak.pk, 'i18n': []}, status=400)
 
@@ -723,6 +1015,7 @@ class Paridad(Base):
     def test_kitchen_tips_without_shifts(self):
         self.open_cash()
         self.pay(self.send([(self.steak, 1)])['id'], 11000, tip=1000)
+        self.deliver()
         self.post('cash', {'action': 'close', 'counted': 0}, 'CAJA')
         self.assertEqual({t.pool: t.amount for t in TipPayout.objects.all()}, {'floor': 700, 'back': 300})
 
@@ -746,6 +1039,92 @@ class Paridad(Base):
         self.assertEqual((self.get('home')['today']['open'], self.get('sales')['summary']['open']), (0, 0))
         self.assertNotIn('sold_today', self.get('salon', 'GARZON'))
 
+    def test_table_is_listed_from_the_moment_it_opens(self):
+        """Una mesa recién abierta figura en Ventas en cero, sin alterar los totales."""
+        self.open_cash()
+        order = self.post('orders/open', {'table': self.table.pk, 'guests': 3}, 'GARZON')['id']
+        rows = lambda: [(v['id'], v['state'], v['total'], v['due'], v['sales']) for v in self.get('sales')['visits']]
+        self.assertEqual(rows(), [(order, 'idle', 0, 0, [])])
+        out = self.get('sales')
+        self.assertEqual((out['summary']['open'], out['summary']['visits'], out['visits'][0]['guests'], out['visits'][0]['clients']), (0, 0, 3, []))
+        self.assertEqual(self.get('home')['today']['open'], 0)
+        self.assertEqual(self.get('sales?range=yesterday')['visits'], [])
+        sent = self.send([(self.steak, 1)])
+        self.assertEqual(rows(), [(order, 'open', 10000, 10000, [])])
+        self.post(f"lines/{sent['lines'][0]['id']}/void", {'reason': 'Error'})
+        self.assertEqual(rows(), [(order, 'idle', 0, 0, [])])
+
+    def test_shift_guests_and_payment_notice(self):
+        """Comensales del turno: mesas en curso y pagadas, sin contar las liberadas en cero. Cada cobro avisa a la mesa."""
+        self.assertEqual(self.get('salon')['guests'], 0)
+        self.open_cash()
+        one = self.post('orders/open', {'table': self.table.pk, 'guests': 3}, 'GARZON')
+        two = self.post('orders/open', {'table': self.other.pk, 'guests': 4}, 'GARZON')
+        self.assertEqual(self.get('salon', 'GARZON')['guests'], 7)
+        self.post(f"orders/{two['id']}/release", {}, 'GARZON')
+        self.assertEqual(self.get('salon')['guests'], 3)
+        self.send([(self.beer, 1), (self.steak, 1)])
+        self.pay(one['id'], 6501, 'a', mode='equal', parts=2)
+        paid = self.get('salon', 'GARZON')['paid']
+        self.assertEqual([(p['title'], p['total'], p['closed'], p['waiter']) for p in paid], [(one['title'], 6501, False, one['waiter'])])
+        self.pay(one['id'], 6500, 'b')
+        out = self.get('salon', 'GARZON')
+        self.assertEqual((out['guests'], [p['closed'] for p in out['paid']], out['paid'][0]['table']), (3, [True, True], self.table.pk))
+
+    def test_sales_tell_open_paying_and_paid_apart(self):
+        self.open_cash()
+        order = self.send([(self.steak, 1)])['id']
+        self.send([(self.beer, 1)], 'k2', self.other)
+        stages = lambda: {v['id']: v['state'] for v in self.get('sales')['visits']}
+        rows = self.get('sales')['visits']
+        other = next(v['id'] for v in rows if v['id'] != order)
+        self.assertEqual(stages(), {order: 'open', other: 'open'})
+        self.post(f'orders/{order}/bill', {}, 'GARZON')
+        self.assertEqual(stages(), {order: 'bill', other: 'open'})
+        self.assertEqual(self.get('sales')['visits'][0]['id'], order)  # lo que está por cobrarse queda arriba
+        self.post(f'orders/{order}/bill', {}, 'GARZON')
+        self.assertEqual(stages()[order], 'open')
+        self.pay(order, 5000, 'a', mode='equal', parts=2)
+        self.assertEqual(stages()[order], 'part')
+        self.pay(order, 5000, 'b')
+        self.assertEqual(stages(), {order: 'paid', other: 'open'})
+
+    def test_open_screens_learn_about_new_versions(self):
+        first = self.clients['GARZON'].get('/api/pulse')
+        again = self.clients['GARZON'].get('/api/pulse', headers={'If-None-Match': first['ETag']})
+        self.assertEqual((again.status_code, again['X-Version']), (304, first['X-Version']))
+
+    def test_showing_the_bill_marks_the_table(self):
+        self.open_cash()
+        order = self.send([(self.steak, 1)])['id']
+        first = self.post(f'orders/{order}/bill', {'on': True}, 'GARZON')
+        again = self.post(f'orders/{order}/bill', {'on': True}, 'GARZON')  # mostrarla otra vez no quita la marca ni reinicia la espera
+        self.assertEqual((first['status'], again['status'], again['bill_at']), ('bill', 'bill', first['bill_at']))
+        self.send([(self.beer, 1)], 'k2')
+        self.assertEqual(self.get('sales')['visits'][0]['state'], 'open')
+
+    def test_waiter_reads_opinion_after_payment_and_lead_is_warned_at_once(self):
+        self.open_cash()
+        order = self.send([(self.steak, 1)])
+        go = lambda **data: Client().post(f"/c/{order['token']}/survey", json.dumps(data), content_type='application/json')
+        self.assertEqual(go(rating=5, service=9).status_code, 400)
+        self.assertEqual(go(rating=2, service=5, comment='Llegó frío').status_code, 200)
+        self.assertEqual(self.get('notices', 'GARZON')['reviews'], [])
+        self.assertEqual(self.get('shift/mine', 'GARZON')['reviews'], [])
+        alert = self.get('notices')['alerts'][0]
+        self.assertEqual((alert['live'], alert['comment'], self.get('notices', 'GARZON')['alerts']), (True, 'Llegó frío', []))
+        closing = self.pay(order['id'], 11000, 'a', tip=1000)['closing']
+        self.assertEqual((closing['net'], closing['tip'], closing['total'], closing['reviews'][0]['comment']), (10000, 1000, 11000, 'Llegó frío'))  # quien cobra lo ve al instante
+        mine = self.get('notices', 'GARZON')
+        self.assertEqual((mine['closed'][0]['total'], mine['reviews'][0]['rating'], mine['reviews'][0]['service'], mine['reviews'][0]['low']), (11000, 2, 5, True))
+        shift = self.get('shift/mine', 'GARZON')
+        self.assertEqual((shift['visits'], shift['net'], shift['tip'], shift['month'], len(shift['reviews'])), (1, 10000, 1000, {'avg': 5.0, 'n': 1}, 1))
+        self.post('crm/surveys', {'id': alert['id']})
+        self.assertEqual(self.get('notices')['alerts'], [])
+        self.get('notices', 'COCINA', 403)
+        other = self.clients['CAJA'].get('/api/notices').json()
+        self.assertEqual((other['closed'], other['reviews']), ([], []))  # cada quien ve solo sus mesas
+
     def test_rename_account_after_creation(self):
         order = self.send([(self.steak, 1, {'seat': 0})])
         edit = lambda name: self.post(f"orders/{order['id']}/edit", {'accounts': [{'n': 1, 'name': name, 'pax': 1}]}, 'GARZON')
@@ -767,7 +1146,7 @@ class Paridad(Base):
 
     def test_floor_closed_without_cash(self):
         order = self.send([(self.beer, 1)])
-        booking = self.post('bookings', {'name': 'Ana', 'party': 2, 'at': (timezone.now() + timedelta(minutes=20)).isoformat()})
+        booking = self.post('bookings', {'name': 'Ana', 'party': 2, 'source': 'phone', 'at': (timezone.now() + timedelta(minutes=20)).isoformat()})
         self.post('config', {'qr_ordering': True})
         CashSession.objects.all().delete()
         self.assertFalse(self.get('salon', 'GARZON')['cash_open'])
@@ -803,6 +1182,7 @@ class Paridad(Base):
         self.pay(other['id'], 6002, 'ph', method='cash')
         self.assertEqual(Sale.objects.get().session.register.name, 'Tienda 2')
         self.post('registers', {'id': second['id'], 'name': 'Tienda 2', 'active': False}, status=400)
+        self.deliver()
         done = self.post('cash', {'action': 'close', 'register': second['id'], 'counted': 7002}, 'CAJA')  # la mesa 1 es de la otra caja
         self.assertEqual([bool(r['session']) for r in done['registers']], [True, False])
         self.assertEqual(CashSession.objects.exclude(closed_at=None).get().expected, 7002)
@@ -831,6 +1211,7 @@ class Paridad(Base):
         self.assertEqual(self.get(f'cash/{session}', 'CAJA', 400).get('expected'), None)  # arqueo ciego
         self.pay(self.send([(self.steak, 1)])['id'], 11000, tip=1000, method='cash')
         self.post('cash', {'action': 'move', 'kind': 'petty', 'amount': 500, 'note': 'Hielo'}, 'CAJA')
+        self.deliver()
         self.post('cash', {'action': 'close', 'counted': 15500}, 'CAJA')
         d = self.get(f'cash/{session}')
         self.assertEqual((d['expected'], d['difference'], d['net'], d['tip_total'], d['count'], d['methods'][0]['value']), (15500, 0, 10000, 1000, 1, 11000))
@@ -854,7 +1235,7 @@ class Paridad(Base):
         first = self.pay(order['id'], 11000, 'v1', mode='items', items=[{'line': steak, 'qty': 1}], tip=1000)
         out = self.get('sales')
         visit, = out['visits']
-        self.assertEqual((visit['state'], visit['net'], visit['tip'], visit['total'], visit['due'], len(visit['sales'])), ('open', 19003, 1000, 20003, 9003, 1))
+        self.assertEqual((visit['state'], visit['net'], visit['tip'], visit['total'], visit['due'], len(visit['sales'])), ('part', 19003, 1000, 20003, 9003, 1))
         self.assertEqual([(c['name'], c['net'], c['tip'], c['due']) for c in visit['clients']], [('Camila', 10000, 1000, 0), ('Pedro', 6002, 0, 6002), ('Sin asignar', 3001, 0, 3001)])
         self.assertEqual(out['rows'][0]['who'], 'Camila')
         self.pay(order['id'], 9903, 'v2', tip=900)
@@ -873,6 +1254,7 @@ class Paridad(Base):
         self.pay(self.send([(self.steak, 1)])['id'], 11000, tip=1000, method='cash')
         sold = {'net': 10000, 'tip': 1000, 'total': 11000}
         self.assertEqual((self.get('cash')['registers'][0]['session']['sold'], self.get('cash', 'CAJA')['registers'][0]['session']['sold']), (sold, None))
+        self.deliver()
         self.post('cash', {'action': 'close', 'counted': 0}, 'CAJA')
         row, hidden = self.get('cash')['history'][0], self.get('cash', 'CAJA')['history'][0]
         self.assertEqual((row['sold'], hidden['sold']), (sold, None))
@@ -1024,3 +1406,247 @@ class Paridad(Base):
         self.assertFalse(Client().get(f"/c/{order['token']}/estado").json()['survey'])
         rows = {r['rating']: r for r in self.get('crm/surveys')['rows']}
         self.assertEqual((rows[2]['title'], rows[2]['customer'], rows[2]['comment'], rows[5]['customer']), ('Mesa 1 · Camila', 'Beto', 'Lento', ''))
+
+
+class Combos(Base):
+    def setUp(self):
+        super().setUp()
+        self.rum = self.item('Ron', Warehouse.objects.first(), 10, 250)
+        self.mojito = Product.objects.create(name='Mojito', price=6990, category=self.beer.category, station=self.beer.station, course=0, cook_minutes=3)
+        RecipeLine.objects.create(product=self.mojito, ingredient=self.rum, quantity=50)
+        self.duo = Product.objects.get(pk=self.combo([(self.mojito, 2)])['id'])
+
+    def combo(self, items, status=200, **extra):
+        return self.post('menu/combo', {'name': '2 mojitos', 'price': 9990, 'category': self.beer.category_id, 'items': [{'product': p.pk, 'qty': q} for p, q in items], **extra}, status=status)
+
+    def row(self, pk=None):
+        return next(p for p in self.get('menu')['products'] if p['id'] == (pk or self.duo.pk))
+
+    def test_units_are_ordered_apart_and_discount_stock(self):
+        parts = [{'product': self.mojito.pk, 'note': 'sin azúcar'}, {'product': self.mojito.pk, 'later': True, 'seat': 0}]
+        order = self.send([(self.duo, 1, {'parts': parts}), (self.beer, 1)])
+        one, two = [l for l in order['lines'] if l['group']]
+        self.assertEqual((order['net'], one['name'], one['combo'], one['price'] + two['price'], one['note'], one['held'], two['held'], two['later']), (9990 + 3001, 'Mojito', '2 mojitos', 9990, 'sin azúcar', False, True, True))
+        shown = lambda: sorted(l['name'] for t in self.get('kitchen?area=barra', 'COCINA')['tickets'] for l in t['lines'])
+        self.assertEqual(shown(), ['Cerveza', 'Mojito'])
+        self.post(f'orders/{order["id"]}/fire', role='GARZON', status=400)  # «marchar siguiente tiempo» no toca lo que quedó para después
+        self.post(f'lines/{two["id"]}/fire', role='GARZON')
+        self.assertEqual(shown(), ['Cerveza', 'Mojito', 'Mojito'])
+        self.post(f'lines/{two["id"]}/fire', role='GARZON', status=400)
+        bill = Client().get(f'/c/{order["token"]}/estado').json()
+        self.assertEqual([(l['name'], l['qty'], l['mods'], l['net']) for l in bill['lines']][0], ('2 mojitos', 1, '2 × Mojito', 9990))
+        self.pay(order['id'], 12991)
+        self.post('kitchen/advance', {'lines': [one['id'], two['id']], 'status': 'ready'}, 'COCINA')
+        self.rum.refresh_from_db()
+        self.assertEqual(self.rum.stock, 150)
+        row = next(r for r in self.get('menu/engineering')['rows'] if r['id'] == self.duo.pk)
+        self.assertEqual((row['sold'], row['cost'], row['has_recipe']), (1, 1000, True))
+
+    def test_availability_follows_components(self):
+        self.assertTrue(self.row()['available'])
+        self.send([(self.mojito, 4)])  # queda ron para uno solo
+        self.assertEqual((self.row()['available'], self.row(self.mojito.pk)['available']), (False, True))
+        self.assertIn('mojitos', self.send([(self.duo, 1)], 'k2', status=400)['error'])
+        Line.objects.all().delete()
+        self.post(f'menu/{self.mojito.pk}/pause', {'on': False})
+        self.assertFalse(self.row()['available'])
+        self.post(f'menu/{self.mojito.pk}/pause', {'on': True})
+        self.assertTrue(self.row()['available'])
+        self.combo([(self.mojito, 2)], id=self.duo.pk, days=[(timezone.localtime().weekday() + 2) % 7])
+        self.assertEqual((self.row()['available'], self.row()['off_hours']), (False, True))
+        self.send([(self.duo, 1)], 'k3', status=400)
+        self.assertIn('2 mojitos', self.post(f'crud/product/{self.mojito.pk}/delete', status=400)['error'])
+
+    def test_combo_rules(self):
+        self.combo([(self.mojito, 1)], 400)
+        self.combo([(self.duo, 2)], 400)  # un combo no contiene otro
+        three = self.combo([(self.mojito, 2), (self.steak, 1)], name='Noche', price=10000)
+        order = self.send([(Product.objects.get(pk=three['id']), 1)])
+        self.assertEqual((order['net'], {l['area'] for l in order['lines']}), (10000, {'cocina', 'barra'}))
+        line = order['lines'][0]['id']
+        self.post(f'lines/{line}/void', {'reason': 'Error'}, 'GARZON', 403)  # solo una parte dejaría el resto rebajado
+        self.assertEqual(self.post(f'lines/{line}/void', {'reason': 'Error', 'whole': True}, 'GARZON')['net'], 0)
+
+    def test_customer_orders_a_combo_by_qr(self):
+        order = self.post('orders/open', {'table': self.table.pk, 'guests': 2}, 'GARZON')
+        r = Client().post(f'/m/{self.table.token}/order', json.dumps({'items': [{'product': self.duo.pk, 'qty': 1}]}), content_type='application/json')
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(self.post(f'orders/{order["id"]}/accept', role='GARZON')['net'], 9990)
+
+    def test_course_is_inferred(self):
+        dessert = Category.objects.create(name='Postres')
+        new = lambda **d: Product.objects.get(pk=self.post('crud/product', {'name': str(d), 'price': 1000, 'category': self.steak.category_id, 'station': self.steak.station_id, **d})['id']).course
+        self.assertEqual((new(), new(category=dessert.pk), new(station=self.beer.station_id)), (2, 3, 0))
+
+
+class PriceRequests(Base):
+    def ask(self, order, role='GARZON', status=200, **data):
+        return self.post(f'orders/{order["id"]}/price', {'kind': 'free', 'reason': 'Demora', **data}, role, status)
+
+    def test_waiter_asks_and_supervisor_decides(self):
+        order = self.send([(self.beer, 3)])
+        item = [{'line': order['lines'][0]['id'], 'qty': 1}]
+        self.ask(order, reason='', status=400)
+        out = self.ask(order, items=item)
+        self.assertEqual((out['applied'], out['order']['net'], out['order']['asks'][0]['reason']), (False, 9003, 'Demora'))  # pedirlo no cambia nada
+        ask = out['order']['asks'][0]['id']
+        self.post(f'prices/{ask}/approve', role='GARZON', status=403)
+        self.assertEqual(self.get('prices', 'GARZON')['pending'], [])
+        self.assertEqual(self.get('prices')['pending'][0]['items'][0]['name'], 'Cerveza')
+        self.post(f'prices/{ask}/approve')
+        self.post(f'prices/{ask}/approve', status=400)
+        now = self.get('salon')['orders'][0]
+        self.assertEqual((now['net'], now['gross'], sorted((l['qty'], l['price'], l['base']) for l in now['lines'])), (6002, 9003, [(1, 0, 3001), (2, 3001, None)]))
+        self.assertEqual(self.get('prices', 'GARZON')['mine'][0]['status'], 'applied')
+        self.assertEqual({(l['promo'], l['net']) for l in Client().get(f'/c/{order["token"]}/estado').json()['lines']}, {('Cortesía', 0), ('', 6002)})
+        self.pay(order['id'], 6002)
+        self.assertEqual(self.get('prices/history')['total'], 3001)
+
+    def test_approver_can_change_it_or_reject(self):
+        order = self.send([(self.steak, 1)])
+        line = order['lines'][0]['id']
+        ask = lambda: self.ask(order, items=[{'line': line}])['order']['asks'][-1]['id']
+        self.post(f'prices/{ask()}/reject', {'reply': 'Ofrece el postre'})
+        self.assertEqual(self.get('prices', 'GARZON')['mine'][0]['reply'], 'Ofrece el postre')
+        self.post(f'prices/{ask()}/approve', {'kind': 'pct', 'value': 20})
+        self.assertEqual(self.get('salon')['orders'][0]['net'], 8000)
+        self.ask(order, 'ADMIN', kind='price', value=5000, items=[{'line': line}])
+        self.ask(order, 'ADMIN', kind='price', value=15000, items=[{'line': line}], status=400)
+        self.assertEqual(self.get('salon')['orders'][0]['net'], 5000)
+        self.ask(order, 'ADMIN', kind='price', value=10000, items=[{'line': line}])  # vuelve al precio de carta
+        self.assertEqual(self.get('salon')['orders'][0]['lines'][0]['base'], None)
+
+    def test_permission_is_for_one_edit(self):
+        order = self.send([(self.beer, 2)])
+        ask = self.ask(order)['order']['asks'][0]['id']
+        self.post(f'prices/{ask}/grant')
+        self.assertFalse(self.ask(order, kind='pct', value=5)['applied'])  # sin invocar el permiso, es otra solicitud
+        out = self.ask(order, kind='pct', value=50, grant=ask)
+        self.assertEqual((out['applied'], out['order']['net']), (True, 3001))
+        self.ask(order, kind='pct', value=90, grant=ask, status=400)  # vale una sola vez
+        self.assertEqual(self.get('salon')['orders'][0]['net'], 3001)
+        other = PriceRequest.objects.filter(status='pending')
+        late = other.get().pk
+        other.update(status='granted', decided_at=timezone.now() - timedelta(minutes=20))
+        self.ask(order, kind='pct', value=90, grant=late, status=400)  # vencido
+
+    def test_permission_covers_only_what_was_asked(self):
+        order = self.send([(self.beer, 2), (self.steak, 1)])
+        beer, steak = (next(l['id'] for l in order['lines'] if l['name'] == n) for n in ('Cerveza', 'Bistec'))
+        ask = self.ask(order, items=[{'line': beer, 'qty': 1}])['order']['asks'][0]['id']
+        self.post(f'prices/{ask}/grant')
+        for items in ([], [{'line': steak}], [{'line': beer, 'qty': 2}]):
+            self.assertIn('solo para 1 × Cerveza', self.ask(order, items=items, grant=ask, status=400)['error'])
+        self.assertEqual(self.ask(order, kind='price', value=1000, items=[{'line': beer, 'qty': 1}], grant=ask)['order']['net'], 14001)
+
+    def test_void_grant_no_longer_discounts(self):
+        Staff.objects.filter(role='GARZON').update(grants={'void': True})
+        self.assertFalse(self.ask(self.send([(self.beer, 1)]))['applied'])
+        Staff.objects.filter(role='GARZON').update(grants={'price': True})
+        self.assertTrue(self.ask(self.send([(self.beer, 1)], 'k2'))['applied'])
+
+    def test_full_courtesy_closes_with_a_zero_sale(self):
+        order = self.send([(self.steak, 1)])
+        ask = self.ask(order)['order']['asks'][0]['id']
+        self.ask(order, 'ADMIN')
+        self.post(f'orders/{order["id"]}/release', role='GARZON')
+        self.assertEqual((Sale.objects.get().total, Order.objects.get().status, PriceRequest.objects.get(pk=ask).status), (0, 'closed', 'cancelled'))
+
+    def test_paid_or_promoted_lines_are_protected(self):
+        order = self.send([(self.steak, 1), (self.beer, 2)])
+        steak = next(l for l in order['lines'] if l['name'] == 'Bistec')
+        self.pay(order['id'], 10000, mode='items', items=[{'line': steak['id'], 'qty': 1}])
+        self.assertIn('ya se pagó', self.ask(order, 'ADMIN', items=[{'line': steak['id']}], status=400)['error'])
+        promo = Promotion.objects.create(name='2x1', kind='2x1')
+        order = self.send([(self.beer, 2)], 'k2', self.other)
+        self.assertIn('promoción', self.ask(order, 'ADMIN', items=[{'line': order['lines'][0]['id']}], status=400)['error'])
+        self.assertTrue(promo.active)
+
+
+class Varieties(Base):
+    """Una lata puede ser de varios sabores: se elige al pedir y se descuenta la elegida."""
+
+    def setUp(self):
+        super().setUp()
+        self.can = self.save(options=[{'name': 'Coca-Cola', 'stock': 2, 'cost': 400}, {'name': 'Fanta', 'stock': 1, 'cost': 500}, {'name': 'Sprite', 'cost': 450}],
+                             sell={'name': 'Bebida en lata', 'price': 2000, 'category': self.beer.category_id})['id']
+        self.coke, self.fanta, self.sprite = (m['id'] for m in self.rows()[0]['options'])
+        self.soda = Product.objects.get(name='Bebida en lata')
+        self.pisco = self.item('Pisco', Warehouse.objects.first(), 10, 600)
+        self.piscola = Product.objects.create(name='Piscola', price=6500, category=self.beer.category, station=self.beer.station, course=0)
+        self.post(f'recipe/product/{self.piscola.pk}', {'rows': [{'ingredient': self.pisco.pk, 'quantity': 60}, {'group': self.can, 'quantity': 1, 'only': [self.coke, self.sprite]}]})
+
+    def save(self, status=200, role='ADMIN', **data):
+        return self.post('menu/varieties', {'name': 'Lata 220 cc', 'unit': 'un', **data}, role, status)
+
+    def rows(self):
+        return self.get('menu/varieties')['rows']
+
+    def shown(self, p):
+        return next(x for x in self.get('menu')['products'] if x['id'] == p.pk)
+
+    def stock(self):
+        return {i.name.split()[0]: int(i.stock) for i in Ingredient.objects.filter(name__endswith='lata 220 cc')}
+
+    def fill(self, rows=None):
+        return [{'id': o['id'], 'name': o['name'], 'ingredient': o['ingredient']} for o in rows or self.rows()[0]['options']]
+
+    def test_choice_is_required_and_discounts_that_flavour(self):
+        self.assertEqual(self.stock(), {'Coca-Cola': 2, 'Fanta': 1, 'Sprite': 0})
+        self.assertIn('Lata 220 cc', self.send([(self.soda, 1)], status=400)['error'])
+        self.send([(self.piscola, 1, {'mods': [self.fanta]})], status=400)  # la piscola no se hace con Fanta
+        order = self.send([(self.soda, 1, {'mods': [self.fanta]}), (self.piscola, 1, {'mods': [self.coke]})])
+        self.assertEqual([l['mods'] for l in order['lines']], [['Fanta'], ['Coca-Cola']])
+        self.post('kitchen/advance', {'lines': [l['id'] for l in order['lines']], 'status': 'ready'}, 'COCINA')
+        self.pisco.refresh_from_db()
+        self.assertEqual((self.stock(), self.pisco.stock), ({'Coca-Cola': 1, 'Fanta': 0, 'Sprite': 0}, 540))
+        self.pay(order['id'], order['net'])
+        self.assertEqual(sorted(SaleLine.objects.values_list('product__name', 'cost')), [('Bebida en lata', 500), ('Piscola', 1000)])
+        self.assertEqual({r['name']: float(r['gap']) for r in self.get('stock/compare')['rows'] if 'lata' in r['name']}, {'Coca-Cola lata 220 cc': 0, 'Fanta lata 220 cc': 0})
+
+    def test_sold_out_flavours(self):
+        soda, piscola = self.shown(self.soda), self.shown(self.piscola)
+        self.assertEqual((soda['no'], soda['available'], piscola['no'], piscola['only']), ([self.sprite], True, [self.sprite], {str(self.can): [self.coke, self.sprite]}))
+        self.send([(self.soda, 1, {'mods': [self.sprite]})], status=400)
+        self.send([(self.soda, 2, {'mods': [self.coke]})])  # lo comandado ya está comprometido
+        self.assertEqual((self.shown(self.soda)['no'], self.shown(self.soda)['available'], self.shown(self.piscola)['available']), ([self.coke, self.sprite], True, False))
+        self.post(f'menu/option/{self.fanta}', {'on': False}, 'COCINA')
+        self.assertFalse(self.shown(self.soda)['available'])
+        self.post(f'menu/option/{self.fanta}', {'on': True}, 'COCINA')
+        self.assertTrue(self.shown(self.soda)['available'])
+        page = Client().get(f'/m/{self.table.token}/estado').json()
+        self.assertEqual(next(p for p in page['products'] if p['id'] == self.soda.pk)['no'], [self.coke, self.sprite])
+
+    def test_combo_mixes_flavours(self):
+        duo = self.post('menu/combo', {'name': '2 bebidas', 'price': 3000, 'category': self.beer.category_id, 'items': [{'product': self.soda.pk, 'qty': 3}]})
+        duo = Product.objects.get(pk=duo['id'])
+        self.assertTrue(self.shown(duo)['available'])  # 2 Coca-Cola y 1 Fanta alcanzan para tres
+        parts = [{'product': self.soda.pk, 'mods': [m]} for m in (self.coke, self.coke, self.fanta)]
+        self.assertEqual(self.send([(duo, 1, {'parts': parts})])['net'], 3000)
+        self.assertFalse(self.shown(duo)['available'])
+
+    def test_editing_rules(self):
+        both = self.fill()
+        self.save(id=self.can, options=[*both, {'name': 'Ginger Ale', 'stock': 5}])
+        self.assertEqual(len(self.shown(self.soda)['groups']), 1)
+        ginger = self.rows()[0]['options'][-1]['id']
+        self.send([(self.soda, 1, {'mods': [ginger]})])  # un sabor nuevo queda disponible donde se aceptan todos
+        self.send([(self.piscola, 1, {'mods': [ginger]})], 'k2', status=400)
+        self.assertIn('en curso', self.save(400, id=self.can, options=both)['error'])
+        self.deliver()
+        Line.objects.update(consumed=True)
+        self.save(id=self.can, options=both)
+        self.assertIn('Piscola', self.save(400, id=self.can, options=both[1:2])['error'])
+        self.assertEqual(self.post(f'crud/group/{self.can}/delete', status=400)['error'][:13], '«Lata 220 cc»')
+        self.save(400, name='Otra', options=[{'name': 'A', 'ingredient': self.meat.pk}])  # se mide en gramos
+        self.save(400, name='Otra', options=[{'name': 'A'}, {'name': 'a'}])
+        self.assertFalse(ModifierGroup.objects.filter(name='Otra').exists())
+        self.save(403, 'BODEGA', name='Otra', options=[{'name': 'A'}])
+        self.post(f'recipe/prep/{self.sauce.pk}', {'rows': [{'group': self.can, 'quantity': 1}]}, status=400)
+
+    def test_ordinary_edits_keep_the_variety(self):
+        self.post('crud/product', {'id': self.soda.pk, 'price': 2100, 'groups': [self.can]})
+        self.assertEqual((self.soda.groups.count(), self.shown(self.soda)['groups']), (0, [self.can]))
+        self.assertIn('Coca-Cola o Sprite', self.get(f'kitchen/recipe/{self.piscola.pk}', 'COCINA')['rows'][1]['name'])
+        row = next(r for r in self.get('menu/engineering')['rows'] if r['id'] == self.soda.pk)
+        self.assertEqual((row['cost'], row['has_recipe'], row['missing_cost']), (500, True, False))

@@ -117,6 +117,7 @@ class Member(models.Model):
 
 class Ticket(models.Model):
     """Un envío a cocina. Si viene por tiempos, `fired_at` queda vacío hasta que el garzón lo marcha."""
+    LATER = 9  # unidades de un combo que el cliente pedirá después: se envían de a una
     order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name='tickets')
     course = models.PositiveSmallIntegerField(default=0)
     key = models.CharField(max_length=40, db_index=True)
@@ -132,14 +133,18 @@ class Line(models.Model):
     REQUESTED, SENT, COOKING, READY, SERVED, VOID = 'requested', 'sent', 'cooking', 'ready', 'served', 'void'
     STATUS = [(REQUESTED, 'Pedido por cliente'), (SENT, 'En espera'), (COOKING, 'En preparación'),
               (READY, 'Listo'), (SERVED, 'Entregado'), (VOID, 'Anulado')]
+    PENDING = (SENT, COOKING, READY)  # comandado y aún sin entregar
     order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name='lines')
     ticket = models.ForeignKey(Ticket, null=True, on_delete=models.CASCADE, related_name='lines')
     product = models.ForeignKey('menu.Product', on_delete=models.PROTECT, related_name='+')
     station = models.ForeignKey('menu.Station', on_delete=models.PROTECT, related_name='+')
     promo = models.ForeignKey('menu.Promotion', null=True, on_delete=models.SET_NULL, related_name='+')
+    combo = models.ForeignKey('menu.Product', null=True, on_delete=models.PROTECT, related_name='+')  # combo del que forma parte
+    combo_key = models.CharField(max_length=32, blank=True, default='', db_default='')  # une las unidades de un mismo combo
     name = models.CharField(max_length=120)
     qty = models.PositiveSmallIntegerField(default=1)
     price = models.PositiveIntegerField()
+    base_price = models.PositiveIntegerField(null=True)  # precio de carta, si se autorizó uno menor
     mods = models.JSONField(default=list)
     note = models.CharField(max_length=140, blank=True)
     seat = models.PositiveSmallIntegerField(default=0)
@@ -156,25 +161,57 @@ class Line(models.Model):
     void_reason = models.CharField(max_length=140, blank=True)
     void_by = models.ForeignKey(USER, null=True, on_delete=models.SET_NULL, related_name='+')
     void_seen = models.BooleanField(default=False, db_default=False)  # cocina o barra ya se enteró
+    returned = models.BooleanField(default=False, db_default=False)  # se entregó y el cliente lo devolvió: queda anulado
+    remake = models.CharField(max_length=140, blank=True, default='', db_default='')  # repone una devolución; guarda el motivo
+    fix = models.BooleanField(default=False, db_default=False)  # es el mismo producto, que volvió para un arreglo: `remake` dice cuál
 
     class Meta:
         ordering = ('id',)
 
 
+class PriceRequest(models.Model):
+    """Cortesía o descuento. Un garzón nunca cambia un precio por su cuenta: lo pide, y alguien con permiso lo aplica o lo autoriza a hacerlo una vez."""
+    PENDING, APPLIED, REJECTED, GRANTED, CANCELLED = 'pending', 'applied', 'rejected', 'granted', 'cancelled'
+    STATUS = [(PENDING, 'Por revisar'), (APPLIED, 'Aplicado'), (REJECTED, 'Rechazado'), (GRANTED, 'Con permiso para editar'), (CANCELLED, 'Sin efecto')]
+    KINDS = [('free', 'Cortesía'), ('pct', 'Descuento'), ('price', 'Precio especial')]
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name='price_requests')
+    items = models.JSONField(default=list)  # [{line, qty, name, price}]; vacío es toda la cuenta
+    kind = models.CharField(max_length=5, choices=KINDS)
+    value = models.PositiveIntegerField(default=0)
+    reason = models.CharField(max_length=140)
+    status = models.CharField(max_length=9, choices=STATUS, default=PENDING, db_index=True)
+    amount = models.PositiveIntegerField(default=0)  # cuánto se dejó de cobrar al aplicarlo
+    user = models.ForeignKey(USER, null=True, on_delete=models.SET_NULL, related_name='+')
+    decided_by = models.ForeignKey(USER, null=True, on_delete=models.SET_NULL, related_name='+')
+    reply = models.CharField(max_length=140, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    decided_at = models.DateTimeField(null=True)
+
+    class Meta:
+        ordering = ('-id',)
+
+
 class Booking(models.Model):
+    """Reserva. No tiene duración: ocupa su mesa desde que llegan hasta que la cuenta se cierra."""
     BOOKED, SEATED, NOSHOW, CANCELLED, DONE = 'booked', 'seated', 'noshow', 'cancelled', 'done'
-    STATUS = [(BOOKED, 'Confirmada'), (SEATED, 'En mesa'), (NOSHOW, 'No llegó'), (CANCELLED, 'Cancelada'), (DONE, 'Terminada')]
-    queue = models.BooleanField(default=False)
+    STATUS = [(BOOKED, 'Por llegar'), (SEATED, 'En mesa'), (NOSHOW, 'No llegó'), (CANCELLED, 'Cancelada'), (DONE, 'Terminada')]
+    ACTIVE = (BOOKED, SEATED)
+    SOURCES = [('whatsapp', 'WhatsApp'), ('instagram', 'Instagram'), ('phone', 'Teléfono'), ('local', 'En el local'), ('other', 'Otro')]
     name = models.CharField(max_length=80)
     phone = models.CharField(max_length=20, blank=True)
     party = models.PositiveSmallIntegerField(default=2)
     at = models.DateTimeField(db_index=True)
-    minutes = models.PositiveSmallIntegerField(default=90)
+    source = models.CharField(max_length=10, choices=SOURCES, blank=True, default='')
     table = models.ForeignKey(Table, null=True, blank=True, on_delete=models.SET_NULL, related_name='bookings')
     status = models.CharField(max_length=9, choices=STATUS, default=BOOKED)
     note = models.CharField(max_length=160, blank=True)
-    token = models.CharField(max_length=32, default=token, unique=True)
-    called_at = models.DateTimeField(null=True)
+    arrived = models.PositiveSmallIntegerField(default=0)  # personas que ya llegaron
+    arrived_at = models.DateTimeField(null=True)
+    seated_at = models.DateTimeField(null=True)
+    order = models.ForeignKey(Order, null=True, on_delete=models.SET_NULL, related_name='bookings')
+    reason = models.CharField(max_length=140, blank=True)  # por qué se canceló
+    by = models.ForeignKey(USER, null=True, on_delete=models.SET_NULL, related_name='+')
+    created = models.DateTimeField(auto_now_add=True, null=True)
     customer = models.ForeignKey('crm.Customer', null=True, on_delete=models.SET_NULL, related_name='bookings')
 
     class Meta:

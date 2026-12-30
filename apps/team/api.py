@@ -101,11 +101,11 @@ def checklists(request, data):
             else:
                 clean.append(True)
         note = to_text(data.get('note'), 'Observación', 200, required=alerts > 0)
-        run = runs.get(row.pk) or ChecklistRun(checklist=row, date=timezone.localdate())
+        run = runs.get(row.pk) or ChecklistRun(checklist=row, date=services.business_day())
         run.items, run.answers, run.alerts, run.note, run.user = row.items, clean, alerts, note, request.user
         run.save()
         return {'alerts': alerts}
-    return {'open': opened, 'overdue': services.overdue(), 'rows': [{'id': c.pk, 'name': c.name, 'moment': c.moment, 'moment_name': c.get_moment_display(), 'items': c.items, 'required': c.required,
+    return {'open': opened, 'long': services.long_open(), 'rows': [{'id': c.pk, 'name': c.name, 'moment': c.moment, 'moment_name': c.get_moment_display(), 'items': c.items, 'required': c.required,
                       'done': {'by': who(runs[c.pk].user), 'at': runs[c.pk].at, 'alerts': runs[c.pk].alerts, 'answers': runs[c.pk].answers} if c.pk in runs else None}
                      for c in Checklist.objects.filter(active=True)]}
 

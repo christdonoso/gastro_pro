@@ -7,6 +7,7 @@ export const raw = s => new Raw(s);
 export const $ = (q, el = document) => el.querySelector(q);
 
 const P = {
+  gift: 'M3 8h18v4H3zM5 12v9h14v-9M12 8v13M12 8C10 2 5 4 7 7c1 1 3 1 5 1zM12 8c2-6 7-4 5-1-1 1-3 1-5 1z',
   home: 'M3 11l9-8 9 8M5 9.5V21h14V9.5M10 21v-6h4v6', table: 'M3 8h18M5 8v12M19 8v12M8 8V5h8v3', phone: 'M8 2h8a2 2 0 012 2v16a2 2 0 01-2 2H8a2 2 0 01-2-2V4a2 2 0 012-2zM11 18.5h2',
   pot: 'M4 10h16v6a4 4 0 01-4 4H8a4 4 0 01-4-4zM2 12h2M20 12h2M9 6c0-1 1-1 1-2.500M14 6c0-1 1-1 1-2.500', cal: 'M4 6h16v15H4zM4 10h16M8 3v4M16 3v4', bag: 'M6 8h12l1 13H5zM9 8V6a3 3 0 016 0v2',
   cash: 'M3 6h18v12H3zM12 15a3 3 0 100-6 3 3 0 000 6M6 9v.01M18 15v.01', doc: 'M6 2h9l4 4v16H6zM14 2v5h5M9 12h6M9 16h6', book: 'M4 5a2 2 0 012-2h14v16H6a2 2 0 00-2 2zM4 21V5M8 7h8', box: 'M3 7l9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10',
@@ -17,7 +18,8 @@ const P = {
   trash: 'M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6M14 11v6', more: 'M5 12v.01M12 12v.01M19 12v.01', fire: 'M12 3c1 4 5 5.500 5 10.500A5 5 0 0112 19a5 5 0 01-5-5.500c0-2 1-3 2-4 .5 1.500 1.500 2 2 2C11.500 8.500 10.500 6 12 3z', split: 'M12 21v-8L5 5M12 13l7-8M5 9V5h4M15 5h4v4',
   card: 'M2 6h20v13H2zM2 10h20M6 15h4', swap: 'M4 8h15l-4-4M20 16H5l4 4', sparkle: 'M12 3l2 6 6 3-6 3-2 6-2-6-6-3 6-3z', alert: 'M12 3l10 18H2zM12 10v5M12 18v.01', wifi: 'M3 3l18 18M5 12a10 10 0 014-2.500M8.500 15.500a5 5 0 017 0M12 19v.01M15 9.500a10 10 0 014 2.500', user: 'M12 11a4 4 0 100-8 4 4 0 000 8M4 21c0-4 3.500-6 8-6s8 2 8 6',
   down: 'M12 4v12M7 11l5 5 5-5M4 20h16', pause: 'M8 5v14M16 5v14', play: 'M7 4l13 8-13 8z', list: 'M8 6h13M8 12h13M8 18h13M3 6v.01M3 12v.01M3 18v.01', print: 'M7 9V3h10v6M7 17H4V9h16v8h-3M7 14h10v7H7z', star: 'M12 3l2.800 6 6.200.700-4.600 4.300 1.300 6.500L12 17.300 6.300 20.500 7.600 14 3 9.700 9.200 9z', chat: 'M4 4h16v13H9l-5 4z', out: 'M10 4H4v16h6M9 12h12M17 8l4 4-4 4',
-  chev: 'M6 9l6 6 6-6', volume: 'M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 010 6M18.500 6.500a8 8 0 010 11', mute: 'M4 9h4l5-4v14l-5-4H4zM17 9.500l5 5M22 9.500l-5 5', full: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5', bank: 'M3 9l9-6 9 6zM5 9v9M10 9v9M14 9v9M19 9v9M3 21h18', id: 'M3 5h18v14H3zM8 12a2 2 0 100-4 2 2 0 000 4M5 16c0-2 1.500-2.500 3-2.500s3 .5 3 2.500M14 9h4M14 13h4', image: 'M3 5h18v14H3zM3 16l5-5 4 4 3-3 6 5M15 9v.01', up: 'M12 20V5M5 12l7-7 7 7', lock: 'M6 11h12v10H6zM8 11V7a4 4 0 018 0v4', copy: 'M9 9h11v12H9zM5 15H4V3h11v2', grid: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z', calc: 'M5 3h14v18H5zM8 7h8M8 12h.01M12 12h.01M16 12h.01M8 16h.01M12 16h.01M16 16h.01',
+  insta: 'M7 3h10a4 4 0 014 4v10a4 4 0 01-4 4H7a4 4 0 01-4-4V7a4 4 0 014-4zM12 16a4 4 0 100-8 4 4 0 000 8M17 7v.01',
+  chev: 'M6 9l6 6 6-6', fold: 'M11 6l-6 6 6 6M18 6l-6 6 6 6', volume: 'M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 010 6M18.500 6.500a8 8 0 010 11', mute: 'M4 9h4l5-4v14l-5-4H4zM17 9.500l5 5M22 9.500l-5 5', full: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5', bank: 'M3 9l9-6 9 6zM5 9v9M10 9v9M14 9v9M19 9v9M3 21h18', id: 'M3 5h18v14H3zM8 12a2 2 0 100-4 2 2 0 000 4M5 16c0-2 1.500-2.500 3-2.500s3 .5 3 2.500M14 9h4M14 13h4', image: 'M3 5h18v14H3zM3 16l5-5 4 4 3-3 6 5M15 9v.01', up: 'M12 20V5M5 12l7-7 7 7', lock: 'M6 11h12v10H6zM8 11V7a4 4 0 018 0v4', copy: 'M9 9h11v12H9zM5 15H4V3h11v2', grid: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z', calc: 'M5 3h14v18H5zM8 7h8M8 12h.01M12 12h.01M16 12h.01M8 16h.01M12 16h.01M16 16h.01',
   plate: 'M12 21a9 9 0 100-18 9 9 0 000 18M12 16a4 4 0 100-8 4 4 0 000 8', salad: 'M3 12h18a9 9 0 01-18 0zM7 12c-1-4 2-6 4-4 1-4 6-3 5 1 2 0 3 1 2 3', cake: 'M4 21v-8h16v8zM4 17h16M12 13V8M12 5v.01', cocktail: 'M4 4h16l-8 9zM12 13v7M8 21h8', glass: 'M6 3h12l-2 18H8zM7 9h10', eye: 'M2 12c3-5 6-7 10-7s7 2 10 7c-3 5-6 7-10 7s-7-2-10-7M12 15a3 3 0 100-6 3 3 0 000 6', broom: 'M14 3l-4 9M6 12h9l2 9H4zM8 21v-4M12 21v-4',
 };
 export const ICONS = ['plate', 'salad', 'pot', 'cake', 'cocktail', 'glass', 'fire', 'heart', 'star', 'bag'];
@@ -33,10 +35,15 @@ export const localDay = (d = new Date()) => new Date(d - d.getTimezoneOffset() *
 export const localInput = d => { d = new Date(d); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16); };
 export const uid = () => Date.now().toString(36) + Array.from(crypto.getRandomValues(new Uint8Array(9)), b => b.toString(36)).join('').slice(0, 16);
 export const wa = (phone, text) => `https://wa.me/${phone}?text=${encodeURIComponent(text)}`;
+/** Preguntas de un producto (o unidad de combo) con las opciones que admite; `out` marca las agotadas. */
+export const asksOf = (p, groups) => (p?.groups || []).map(id => groups.find(g => g.id === id)).filter(Boolean).map(g => ({...g, options: g.options.filter(o => !p.only?.[g.id] || p.only[g.id].includes(o.id)).map(o => ({...o, out: !!p.no?.includes(o.id)}))})).sort((a, b) => b.min - a.min);
 export const norm = s => String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 let skew = 0;
 export const setClock = iso => { skew = new Date(iso) - Date.now(); };
 export const mins = (from, to) => Math.max(0, Math.floor(((to ? new Date(to) : Date.now() + skew) - new Date(from)) / 6e4));
+
+/** Minutos con la precuenta en la mesa desde los que hay que ir a cobrar ya. */
+export const BILL_LATE = 10;
 
 /** mm:ss (u h:mm:ss) desde un instante, con el reloj del servidor. Los elementos con data-since avanzan solos cada segundo. */
 export const elapsed = (from, to) => { const s = Math.max(0, Math.floor(((to ? new Date(to) : Date.now() + skew) - new Date(from)) / 1000)), h = Math.floor(s / 3600), p = n => String(n).padStart(2, '0'); return h ? `${h}:${p(Math.floor(s / 60) % 60)}:${p(s % 60)}` : `${p(Math.floor(s / 60))}:${p(s % 60)}`; };
@@ -113,6 +120,16 @@ export const post = (path, data) => send(`/api/${path}`, data);
 export const upload = (path, form) => request(`/api/${path}`, {method: 'POST', headers: {'X-CSRFToken': csrf()}, body: form});
 
 /** Pregunta contadores livianos; solo avisa los temas que cambiaron. Se detiene con la pantalla oculta. */
+/** Si el sistema se actualizó con la pantalla abierta, la recarga sola en un momento en que nadie la usa. */
+const VERSION = import.meta.url.match(/\/static\/(\w+)\//)?.[1];
+let touched = Date.now(), told = false;
+for (const e of ['pointerdown', 'keydown', 'wheel', 'touchmove']) addEventListener(e, () => { touched = Date.now(); }, {capture: true, passive: true});
+function newer(now) {
+  if (!now || !VERSION || now === VERSION || sessionStorage.version === now) return; // una sola recarga por versión
+  if (/#\/(cocina|barra|entregas)/.test(location.hash)) { if (!told) toast('Hay una versión nueva. Recarga esta pantalla cuando puedas', false, 15000); told = true; return; } // recargar apagaría su sonido
+  const using = Date.now() - touched < 8000 || document.querySelector('dialog[open], .cierre, .canvas.editing') || document.activeElement?.matches('input, textarea, select') && document.activeElement.value;
+  if (!using) { sessionStorage.version = now; location.reload(); }
+}
 export function pulse(onChange, every = 2500) {
   let tag = '', last = null, timer;
   const tick = async () => {
@@ -122,6 +139,7 @@ export function pulse(onChange, every = 2500) {
         const r = await fetch('/api/pulse', {headers: tag ? {'If-None-Match': tag} : {}, cache: 'no-store'});
         if (r.status === 401) return location.reload();
         setNet(true);
+        newer(r.headers.get('X-Version'));
         if (r.status === 200) {
           tag = r.headers.get('ETag') || '';
           const now = await r.json();
@@ -139,7 +157,7 @@ export function pulse(onChange, every = 2500) {
 
 // --- Avisos, hojas y formularios ---
 let box;
-export function toast(text, err = false) {
+export function toast(text, err = false, ms = err ? 5000 : 2400) {
   if (!box) { box = document.createElement('div'); box.id = 'toasts'; box.setAttribute('role', 'status'); box.popover = 'manual'; document.body.append(box); }
   if (box.showPopover) { if (box.matches(':popover-open')) box.hidePopover(); box.showPopover(); } // siempre sobre la hoja abierta
   let t = [...box.children].find(c => c.dataset.text === text); // el mismo aviso no se apila
@@ -152,7 +170,7 @@ export function toast(text, err = false) {
     box.append(t);
     while (box.children.length > 3) box.firstChild.remove();
   }
-  t.timer = setTimeout(() => { t.remove(); if (!box.children.length) box.hidePopover?.(); }, err ? 5000 : 2400);
+  t.timer = setTimeout(() => { t.remove(); if (!box.children.length) box.hidePopover?.(); }, ms);
 }
 export function sheet({title, sub = '', body, foot = null, wide = false, actions = {}, onclose, ic, tag}) {
   const d = document.createElement('dialog');
@@ -253,6 +271,7 @@ export function bars(list, label) {
 export const hbars = (rows, fmt = money) => { const max = Math.max(1, ...rows.map(r => r.value)); return html`<div class="stack">${rows.map(r => html`<div class="hb"><div><span>${r.name}</span><span class="strong num">${fmt(r.value)}</span></div><div class="bar"><i style="width:${Math.max(0, r.value) / max * 100}%"></i></div></div>`)}</div>`; };
 export function tips() {
   let tip;
-  const show = e => { const b = e.target.closest?.('[data-tip]'); if (!b) { tip?.remove(); tip = null; return; } if (!tip) { tip = document.createElement('div'); tip.id = 'tip'; document.body.append(tip); } const r = (b.querySelector('i') || b).getBoundingClientRect(); tip.textContent = b.dataset.tip; tip.style.left = Math.min(innerWidth - 90, Math.max(90, r.left + r.width / 2)) + 'px'; tip.style.top = r.top + 'px'; };
+  const show = e => { const b = e.target.closest?.('[data-tip]'); if (!b || b.dataset.side && (e.pointerType === 'touch' || e.type === 'focusin' && !b.matches(':focus-visible'))) { tip?.remove(); tip = null; return; } if (!tip) { tip = document.createElement('div'); tip.id = 'tip'; document.body.append(tip); } const r = (b.querySelector('i') || b).getBoundingClientRect(); tip.textContent = b.dataset.tip; tip.className = b.dataset.side ? 'side-tip' : ''; if (b.dataset.side) { tip.style.left = r.right + 'px'; tip.style.top = r.top + r.height / 2 + 'px'; return; } tip.style.left = Math.min(innerWidth - 90, Math.max(90, r.left + r.width / 2)) + 'px'; tip.style.top = r.top + 'px'; };
+  document.addEventListener('click', () => { if (tip?.className) { tip.remove(); tip = null; } });
   document.addEventListener('pointerover', show); document.addEventListener('focusin', show);
 }

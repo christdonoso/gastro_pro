@@ -1,11 +1,38 @@
-"""Jornada: va desde que se abre la primera caja hasta que se cierra la última.
-Las listas de apertura y cierre valen para una sola jornada, aunque se abra dos veces en un día o se cierre pasada la medianoche."""
+"""Jornada: va desde que se abre la primera caja hasta que se cierra la última, aunque termine al día siguiente.
+
+Todo lo vendido pertenece al día en que se abrió la caja. Nada se corta ni se cierra solo a medianoche.
+Las listas de apertura y cierre valen para una sola jornada."""
+from datetime import datetime, time, timedelta
+
 from django.db.models import Max, Min
 from django.utils import timezone
 
 from .models import Checklist, ChecklistRun
 
-DAY_STARTS = 6  # desde esta hora, una caja abierta el día anterior se considera olvidada
+DAWN = 6  # quien vuelve a abrir la caja antes de esta hora continúa la jornada que acaba de cerrar
+
+
+def business_day():
+    """Fecha de la jornada en curso: la del día en que se abrió la caja."""
+    from apps.sales.models import CashSession  # ventas depende de equipo: se importa aquí para no cruzarlos
+    current = CashSession.objects.filter(closed_at=None).aggregate(v=Min('day'))['v']
+    if current:
+        return current
+    now = timezone.localtime()
+    yesterday = now.date() - timedelta(days=1)
+    if now.hour < DAWN and CashSession.objects.filter(day=yesterday).exists() and not CashSession.objects.filter(day=now.date()).exists():
+        return yesterday
+    return now.date()
+
+
+def day_begins(day):
+    """Instante en que comienza la jornada de `day`: a medianoche, o cuando cerró la anterior si siguió atendiendo de madrugada."""
+    from apps.sales.models import CashSession
+    begins, earlier = timezone.make_aware(datetime.combine(day, time.min)), CashSession.objects.filter(day__lt=day)
+    if earlier.filter(closed_at=None).exists():
+        return max(begins, timezone.now() + timedelta(minutes=1))
+    closed = earlier.aggregate(v=Max('closed_at'))['v']
+    return max(begins, closed) if closed else begins
 
 
 def workday(session=None):
@@ -20,7 +47,7 @@ def workday(session=None):
 
 
 def opening_runs(start, previous):
-    runs = ChecklistRun.objects.filter(checklist__moment='open', date__gte=timezone.localdate(start or timezone.now()))
+    runs = ChecklistRun.objects.filter(checklist__moment='open', at__gte=(start or timezone.now()) - timedelta(hours=14))
     return runs.filter(at__gt=previous) if previous else runs
 
 
@@ -44,14 +71,16 @@ def require_lists(moment):
         raise ValueError(f'Antes de {"abrir" if moment == "open" else "cerrar"} falta completar: {", ".join(c.name for c in missing)}.')
 
 
-def overdue():
-    """La jornada quedó abierta de un día para otro: hay que cerrarla antes de seguir comandando."""
-    start, now = workday()[0], timezone.localtime()
-    return bool(start) and timezone.localdate(start) < now.date() and now.hour >= DAY_STARTS
+def long_open():
+    """Horas que lleva abierta la jornada, solo si pasan de lo habitual. Es un recordatorio: nunca impide atender ni cierra la caja."""
+    from apps.core.models import Config
+    start = workday()[0]
+    hours = int((timezone.now() - start).total_seconds() // 3600) if start else 0
+    return hours if hours >= Config.get().shift_hours else 0
 
 
 def summary():
     """Lo que las pantallas necesitan para explicar por qué el local está cerrado."""
     done = signed()
-    return {'overdue': overdue(), 'lists': [{'id': c.pk, 'name': c.name, 'moment': c.moment, 'done': c.pk in done}
+    return {'long': long_open(), 'lists': [{'id': c.pk, 'name': c.name, 'moment': c.moment, 'done': c.pk in done}
                                             for c in Checklist.objects.filter(active=True, required=True)]}

@@ -1,4 +1,5 @@
-"""Páginas que abre el cliente con el QR: carta, cuenta, fidelización, encuesta y fila virtual."""
+"""Páginas que abre el cliente con el QR: carta, cuenta, fidelización, y encuesta."""
+from collections import defaultdict
 from datetime import time, timedelta
 from io import BytesIO
 from zlib import crc32
@@ -15,11 +16,11 @@ from qrcode.image.svg import SvgPathImage
 
 from apps.crm import services as loyalty
 from apps.crm.models import Customer, PointEntry, Survey
-from apps.menu.api import category_dict, group_rows, pictures, product_dict
+from apps.menu.api import category_dict, combos, group_rows, pictures, product_dict
 from apps.menu.carta import style
 from apps.menu.models import Category, Picture, Product, on_schedule
 from apps.salon import services
-from apps.salon.models import Booking, Line, Order, Table
+from apps.salon.models import Line, Order, Table
 
 from .http import api, throttle, to_date, to_int, to_phone, to_text
 from .models import Config, Pulse
@@ -69,9 +70,29 @@ def seat_sales(order, seat):
     return [s for s in order.sales.filter(voided_at=None).prefetch_related('lines__line') if {l.line.seat if l.line else None for l in s.lines.all()} == {seat}]
 
 
+def bill_lines(rows, everything):
+    """Detalle para el cliente. Un combo se muestra como lo compró, salvo que sus productos estén en cuentas distintas."""
+    whole, out, seen = defaultdict(int), [], defaultdict(list)
+    for r in everything:
+        whole[r['line'].combo_key] += 1
+    for r in rows:
+        seen[r['line'].combo_key].append(r)
+    for r in rows:
+        line, group = r['line'], seen[r['line'].combo_key]
+        if line.combo_key and len(group) == whole[line.combo_key]:
+            if group[0] is r:
+                parts = [' '.join([g['line'].name, *(f"({m['name']})" for m in g['line'].mods)]) for g in group]
+                out.append({'name': line.combo.name, 'qty': 1, 'mods': ', '.join(f'{parts.count(p)} × {p}' for p in dict.fromkeys(parts)), 'gross': sum(g['gross'] for g in group), 'net': sum(g['net'] for g in group),
+                            'promo': '', 'paid': all(g['due'] == 0 for g in group) and any(g['line'].paid for g in group)})
+            continue
+        note = 'Cortesía' if line.base_price and not line.price else 'Precio especial' if line.base_price is not None else line.combo.name if line.combo_id else line.promo.name if line.promo_id else ''
+        out.append({'name': line.name, 'qty': line.qty, 'mods': ', '.join(m['name'] for m in line.mods), 'gross': r['gross'], 'net': r['net'], 'promo': note, 'paid': r['due'] == 0 and line.paid > 0})
+    return out
+
+
 def bill_data(order, seat=None):
     # Las promociones se calculan con la mesa completa y después se separa la cuenta: así las cuentas suman lo mismo que la mesa.
-    config, rows = Config.get(), services.price_order(order, list(order.lines.select_related('promo', 'product')))
+    config, rows = Config.get(), services.price_order(order, list(order.lines.select_related('promo', 'product', 'combo')))
     everything = rows
     data = {} if seat is None else seat_data(order, seat, rows, config)
     if seat is not None:
@@ -85,8 +106,7 @@ def bill_data(order, seat=None):
     out = {
         'title': order.title, 'closed': closed, 'opened_at': order.opened_at, 'guests': order.guests,
         'waiter': (order.waiter.first_name or order.waiter.username) if order.waiter else '', 'accounts': [a for a in split if a['total']], 'address': config.address,
-        'lines': [{'name': r['line'].name, 'qty': r['line'].qty, 'mods': ', '.join(m['name'] for m in r['line'].mods), 'gross': r['gross'], 'net': r['net'],
-                   'promo': r['line'].promo.name if r['line'].promo_id else '', 'paid': r['due'] == 0 and r['line'].paid > 0} for r in rows],
+        'lines': bill_lines(rows, everything),
         'gross': gross, 'discount': gross - net, 'net': net, 'due': due, 'tip_rate': config.tip_rate, 'tip': tip, 'total': due + tip,
         'paid_total': sum(s.total for s in sales), 'paid_tip': sum(s.tip for s in sales), 'paid_discount': sum(s.discount for s in sales),
         'called': order.call, 'survey': order.surveys.filter(seat=seat).exists(), 'review_url': config.review_url, **data,
@@ -222,7 +242,8 @@ def bill_action(request, data, token, action):
             raise ValueError('Ya recibimos tu opinión. ¡Gracias!')
         if not order.lines.exists():
             raise ValueError('Podrás opinar cuando tengas consumos.')
-        Survey.objects.create(order=order, seat=seat, rating=to_int(data.get('rating'), 'Nota', 1, 5), comment=to_text(data.get('comment'), 'Comentario', 500))
+        Survey.objects.create(order=order, seat=seat, rating=to_int(data.get('rating'), 'Nota', 1, 5),
+                              service=to_int(data['service'], 'Nota de la atención', 1, 5) if data.get('service') else None, comment=to_text(data.get('comment'), 'Comentario', 500))
         Pulse.bump('crm')
     else:
         raise ValueError('Acción desconocida.')
@@ -283,12 +304,15 @@ def menu_data(table):
     rows = Product.objects.filter(active=True, category__in=shown)
     if not look['sold_out']:
         rows = rows.filter(paused=False, stock_out=False)
-    products = []
-    for p in rows.prefetch_related('groups'):
-        row = product_dict(p, promos)
-        for private in ('bonus', 'station', 'paused', 'stock_out', 'available', 'cook', 'track_stock'):
-            row.pop(private)
-        products.append({**row, 'out': not p.available})
+    products, found = [], combos()
+    for p in rows.prefetch_related(*Product.ASKS):
+        row = product_dict(p, promos, found)
+        ready = row['available']
+        if not ready and not look['sold_out']:
+            continue  # combo fuera de su horario
+        for private in ('bonus', 'station', 'paused', 'stock_out', 'available', 'cook', 'track_stock', 'off_hours', 'saves', 'days', 'start', 'end'):
+            row.pop(private, None)
+        products.append({**row, 'out': not ready})
     used, ids = {p['category'] for p in products}, {p['id'] for p in products}
     rank = {pk: n for n, pk in enumerate(config.featured_order)}
     stars = sorted((p['id'] for p in products if p['featured'] and not p['out']), key=lambda pk: rank.get(pk, 999))
@@ -328,8 +352,9 @@ def menu_action(request, data, token, action):
             raise ValueError('Ya hay un pedido por confirmar. Espera a tu garzón.')
         items, promos = services.clean_items(data.get('items')), services.live_promotions(order.channel)
         for item in items:
-            if not item['product'].category.on_menu(timezone.localtime()):
-                raise ValueError(f'«{item["product"].name}» no está disponible en este horario.')
+            sold = item.get('combo') or item['product']  # un combo se rige por su propia categoría
+            if not sold.category.on_menu(timezone.localtime()):
+                raise ValueError(f'«{sold.name}» no está disponible en este horario.')
             if not item['product'].available:
                 raise ValueError(f'«{item["product"].name}» se acaba de agotar.')
         Line.objects.bulk_create([services.build_line(order, i, promos, status=Line.REQUESTED) for i in items])
@@ -337,20 +362,3 @@ def menu_action(request, data, token, action):
     else:
         raise ValueError('Acción desconocida.')
     order.save(update_fields=['call', 'call_at'])
-
-
-# --- Fila virtual ------------------------------------------------------------------
-
-def queue_page(request, token):
-    entry = get_object_or_404(Booking, token=token, queue=True)
-    return render(request, 'public/fila.html', {'config': Config.get(), 'token': token, 'data': queue_data(entry)})
-
-
-def queue_data(entry):
-    ahead, estimate = services.queue_estimate(entry) if entry.status == 'booked' else (0, 0)
-    return {'name': entry.name, 'party': entry.party, 'status': entry.status, 'called': bool(entry.called_at), 'ahead': ahead, 'estimate': estimate}
-
-
-@api(public=True, methods=('GET',))
-def queue_state(request, data, token):
-    return queue_data(get_object_or_404(Booking, token=token, queue=True))

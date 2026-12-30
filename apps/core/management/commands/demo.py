@@ -155,8 +155,8 @@ class Command(BaseCommand):
             po = PurchaseOrder.objects.create(supplier=suppliers[s], status='received', expected=today - timedelta(days=back), received_at=now - timedelta(days=back - (s == 4)))
             for i in [x for x in items.values() if x.supplier_id == suppliers[s].pk][:3]:
                 PurchaseLine.objects.create(order=po, ingredient=i, packs=5, received=5 if s else 4, pack_name=i.pack_name, pack_qty=i.pack_qty, price=round(i.cost * i.pack_qty))
-        for n, who, party, hours in (('Valentina Muñoz', 0, 4, 2), ('Grupo Reyes', 3, 6, 3), ('Antonia Vidal', 4, 2, 4)):
-            Booking.objects.create(name=n, phone=customers[who].phone, customer=customers[who], party=party, at=now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=hours), table=next(t for t in tables if t.seats >= party and not t.bookings.exists()))
+        for n, who, party, hours, source in (('Valentina Muñoz', 0, 4, 2, 'instagram'), ('Grupo Reyes', 3, 6, 3, 'whatsapp'), ('Antonia Vidal', 4, 2, 4, 'whatsapp')):
+            Booking.objects.create(name=n, source=source, phone=customers[who].phone, customer=customers[who], party=party, at=now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=hours), table=next(t for t in tables if t.seats >= party and not t.bookings.exists()))
         refresh_availability()
         self.stdout.write(self.style.SUCCESS('Demo lista. Usuarios: ' + ', '.join(p[0] for p in PEOPLE) + ' · PIN 1234'))
 
@@ -199,7 +199,7 @@ class Command(BaseCommand):
                 if rng.random() < .12:
                     Survey.objects.create(order=order, rating=rng.choices([2, 3, 4, 5], [1, 2, 5, 9])[0], comment=rng.choice(['', 'Muy rico todo', 'Demoró un poco el fondo', 'Excelente atención']), resolved=back > 5)
             closed = at(day, 24)
-            CashSession.objects.filter(pk=session.pk).update(opened_at=at(day, 11), closed_at=closed, expected=50000 + cash, counted=max(0, 50000 + cash + rng.choice([0, 0, 0, -1000, 500])))
+            CashSession.objects.filter(pk=session.pk).update(day=day, opened_at=at(day, 11), closed_at=closed, expected=50000 + cash, counted=max(0, 50000 + cash + rng.choice([0, 0, 0, -1000, 500])))
             for pk, quantity in use.items():
                 moves.append((Movement(ingredient=kitchen.items[pk], kind='sale', quantity=-quantity, unit_cost=kitchen.unit_cost(pk), note='Consumo del día'), closed - timedelta(hours=2)))
             if back % 3 == 0:

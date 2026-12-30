@@ -1,5 +1,6 @@
 from datetime import timedelta
 
+from django.conf import settings
 from django.contrib.auth import get_user_model, login, password_validation, update_session_auth_hash
 from django.contrib.auth.decorators import login_required
 from django.db.models import Avg, Count, F, Q, Sum
@@ -8,19 +9,19 @@ from django.shortcuts import redirect, render
 from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
 
-from .http import api, can, day_start, reply, throttle, to_date, to_int, to_phone, to_text
+from .http import api, can, reply, throttle, to_date, to_int, to_phone, to_text
 from .models import Audit, Config, Pulse, Staff, audit
 
 CONFIG_FIELDS = {
     'restaurant_name': 80, 'legal_name': 120, 'rut': 12, 'address': 160, 'welcome': 200, 'public_url': 200, 'review_url': 200,
 }
 CONFIG_NUMBERS = {
-    'tip_rate': (0, 30), 'tip_floor_share': (0, 100), 'wait_alert': (3, 120), 'turn_minutes': (20, 400), 'weekly_hours': (10, 48),
+    'tip_rate': (0, 30), 'tip_floor_share': (0, 100), 'wait_alert': (3, 120), 'shift_hours': (4, 48), 'weekly_hours': (10, 48),
     'no_order_alert': (1, 120), 'counter_alert': (1, 240), 'booking_notice': (0, 480), 'kitchen_mid': (1, 120), 'kitchen_late': (2, 180),
     'bar_mid': (1, 120), 'bar_late': (2, 180), 'pickup_alert': (1, 60), 'rush_count': (1, 100),
 }
 CONFIG_NAMES = {
-    'tip_rate': 'Propina sugerida', 'tip_floor_share': 'Parte para el salón', 'wait_alert': 'Espera máxima', 'turn_minutes': 'Duración de una mesa', 'weekly_hours': 'Jornada semanal',
+    'tip_rate': 'Propina sugerida', 'tip_floor_share': 'Parte para el salón', 'wait_alert': 'Espera máxima', 'shift_hours': 'Recordar el cierre de caja', 'weekly_hours': 'Jornada semanal',
     'no_order_alert': 'Mesa sin pedir', 'counter_alert': 'Venta de mostrador demorada', 'booking_notice': 'Mostrar la reserva', 'kitchen_mid': 'Cocina, amarillo', 'kitchen_late': 'Cocina, rojo',
     'bar_mid': 'Barra, amarillo', 'bar_late': 'Barra, rojo', 'pickup_alert': 'Producto sin retirar', 'rush_count': 'Alta demanda',
 }
@@ -65,6 +66,7 @@ def pulse(request, data):
     else:
         response = reply(state)
     response['ETag'] = tag
+    response['X-Version'] = settings.VERSION
     response['Cache-Control'] = 'no-cache'
     return response
 
@@ -175,11 +177,12 @@ def profile(request, data):
         request.user.email = to_text(data.get('email'), 'Correo', 254)
         request.user.full_clean()
         request.user.save()
-        fill_profile(me, data, ('phone', 'address', 'birth_date', 'emergency_name', 'emergency_phone'))
+        fields = ['phone', 'address', 'birth_date', 'emergency_name', 'emergency_phone']
+        fill_profile(me, data, fields if me.rut else [*fields, 'rut'])  # un RUT ya registrado lo corrige administración
         if data.get('pin'):
             me.set_pin(data['pin'])
         me.save()
-    return {'first_name': request.user.first_name, 'last_name': request.user.last_name, 'username': request.user.username, 'role_name': me.get_role_display(), **profile_dict(me)}
+    return {'first_name': request.user.first_name, 'last_name': request.user.last_name, 'username': request.user.username, 'has_pin': bool(me.pin), 'role_name': me.get_role_display(), **profile_dict(me)}
 
 
 @api(methods=('GET',))
@@ -227,26 +230,26 @@ def home(request, data):
     from apps.crm.models import Survey
     from apps.menu.models import Product
     from apps.purchasing.models import Bill
+    from apps.salon.bookings import booking_day, today as booking_today
     from apps.salon.models import Booking, Line, Order, Table
     from apps.sales.models import CashSession, Sale
     from apps.sales.services import paid_between
     from apps.salon.services import open_sales
     from apps.stock.models import Ingredient, Lot
-    from apps.team.services import summary
-    user, now, today = request.user, timezone.now(), timezone.localdate()
-    start, live = day_start(today), Order.objects.filter(status__in=Order.LIVE)
+    from apps.team.services import business_day, day_begins, summary
+    user, now, today = request.user, timezone.now(), business_day()
+    start, live = day_begins(today), Order.objects.filter(status__in=Order.LIVE)
     cooking = Line.objects.filter(status__in=(Line.SENT, Line.COOKING), ticket__fired_at__isnull=False).exclude(order__status='void')
     shift = summary()
     out = {
-        'cash_open': bool(CashSession.open_ids()) and not shift['overdue'], 'overdue': shift['overdue'],
+        'cash_open': bool(CashSession.open_ids()), 'long': shift['long'], 'day': today,
         'tables': Table.objects.count(), 'busy': live.filter(table__isnull=False).count(),
         'guests': live.aggregate(t=Sum('guests'))['t'] or 0, 'orders_live': live.count(),
         'cooking': cooking.count(),
         'late': cooking.filter(ticket__fired_at__lt=now - timedelta(minutes=1) * 1).annotate(
             limit=F('product__cook_minutes')).values_list('ticket__fired_at', 'limit'),
-        'bookings': [{'name': b.name, 'party': b.party, 'at': b.at, 'table': b.table.number if b.table else None}
-                     for b in Booking.objects.filter(status='booked', queue=False, at__gte=now - timedelta(minutes=30), at__lt=start + timedelta(days=1)).select_related('table')[:6]],
-        'queue': Booking.objects.filter(queue=True, status='booked').count(),
+        'bookings': [{'name': b.name, 'party': b.party, 'arrived': b.arrived, 'at': b.at, 'table': b.table.number if b.table else None}
+                     for b in Booking.objects.filter(status='booked', at__gte=now - timedelta(minutes=90), at__lt=booking_day(booking_today())[1]).select_related('table')[:6]],
         'checklists': shift['lists'],
         'sold_out': list(Product.objects.filter(active=True).filter(Q(stock_out=True) | Q(paused=True)).values_list('name', flat=True)[:8]),
     }
@@ -255,8 +258,7 @@ def home(request, data):
         def day(begin, end):
             paid = paid_between(begin, end)
             return {'sales': paid['net'], 'guests': paid['guests'], 'count': paid['count']}
-        week = start - timedelta(days=7)
-        out['today'], out['last_week'] = day(start, now), day(week, now - timedelta(days=7))
+        out['today'], out['last_week'] = day(start, now), day(day_begins(today - timedelta(days=7)), now - timedelta(days=7))
         hours = [0] * 24
         for at, s, d in Sale.objects.filter(voided_at=None, at__gte=start).values_list('at', 'subtotal', 'discount'):
             hours[timezone.localtime(at).hour] += s - d
@@ -265,15 +267,16 @@ def home(request, data):
             for r in x['rows']:
                 hours[timezone.localtime(max(r['line'].created, start)).hour] += r['due']
         out['today']['open'] = sum(x['due'] for x in pending)
-        out['hours'] = hours
+        opened = CashSession.objects.filter(day=today).order_by('opened_at').values_list('opened_at', flat=True).first()
+        out['hours'], out['first_hour'] = hours, timezone.localtime(opened).hour if opened else 0
         out['rating'] = Survey.objects.filter(at__gte=now - timedelta(days=30)).aggregate(avg=Avg('rating'), n=Count('id'))
-        out['bad_reviews'] = Survey.objects.filter(resolved=False, rating__lte=3).count()
+        out['bad_reviews'] = Survey.objects.filter(Survey.LOW, resolved=False).count()
     if can(user, 'stock', 'stock_ops'):
         out['low'] = [{'name': i.name, 'stock': i.stock, 'min': i.min_stock, 'unit': i.unit} for i in
                       Ingredient.objects.filter(active=True, min_stock__gt=0, stock__lte=F('min_stock'))[:8]]
         out['expiring'] = [{'name': l.ingredient.name, 'qty': l.quantity, 'unit': l.ingredient.unit, 'expires': l.expires} for l in
-                           Lot.objects.filter(quantity__gt=0, expires__lte=today + timedelta(days=2)).select_related('ingredient').order_by('expires')[:8]]
+                           Lot.objects.filter(quantity__gt=0, expires__lte=timezone.localdate() + timedelta(days=2)).select_related('ingredient').order_by('expires')[:8]]
     if can(user, 'finance'):
-        due = Bill.objects.filter(paid_at=None, void_at=None, due__lte=today + timedelta(days=7)).aggregate(t=Sum('total'), n=Count('id'))
+        due = Bill.objects.filter(paid_at=None, void_at=None, due__lte=timezone.localdate() + timedelta(days=7)).aggregate(t=Sum('total'), n=Count('id'))
         out['bills'] = {'total': due['t'] or 0, 'count': due['n']}
     return out

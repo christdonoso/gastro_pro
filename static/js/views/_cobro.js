@@ -1,5 +1,7 @@
-import {get, html, icon, money, post, sheet, toast, uid, seg, wa} from '../core.js';
+import {get, html, icon, money, post, sheet, toast, uid, seg} from '../core.js';
 import {config} from '../app.js';
+import {play} from '../sound.js';
+import {tableClosed} from './_cierre.js';
 
 const METHODS = [['debit', 'Débito', 'card'], ['credit', 'Crédito', 'card'], ['cash', 'Efectivo', 'cash'], ['transfer', 'Transferencia', 'swap']];
 
@@ -27,7 +29,9 @@ export function checkout(order, done, account = 0) {
   if (account && accs().some(a => a.n === account)) { st.mode = 'account'; pickAcc(account); }
   const s = sheet({title: `Cobrar ${o.title}`, sub: () => st.mode === 'account' ? `Solo la cuenta de ${accName(st.acc) || 'General'}` : o.label, ic: 'cash', body: () => {
     const c = calc(), last = st.pays.at(-1), who = payer(), others = who ? [] : [...seats()].map(own).filter(Boolean);
-    return html`${seg([['all', 'Todo'], ...(accs().length ? [['account', 'Por cuenta']] : []), ['equal', 'Partes iguales'], ['items', 'Por producto']], st.mode, 'mode')}
+    const owed = o.lines.filter(l => !l.later && ['sent', 'cooking', 'ready'].includes(l.status)).reduce((n, l) => n + l.qty, 0);
+    const later = o.lines.filter(l => l.later).reduce((n, l) => n + l.qty, 0);
+    return html`${later ? html`<p class="note">${icon('pause')}<span><strong>${later === 1 ? 'Queda 1 unidad' : `Quedan ${later} unidades`} de un combo para después.</strong> Si cobras todo, se ${later === 1 ? 'envía' : 'envían'} a preparar de inmediato.</span></p>` : ''}${owed ? html`<p class="note amber">${icon('alert')}<span><strong>${owed === 1 ? 'Queda 1 producto' : `Quedan ${owed} productos`} sin marcar como ${owed === 1 ? 'entregado' : 'entregados'}.</strong> Puedes cobrar igual, pero la caja no se cierra hasta marcarlos en el Comandero o el Monitor de salón.</span></p>` : ''}${seg([['all', 'Todo'], ...(accs().length ? [['account', 'Por cuenta']] : []), ['equal', 'Partes iguales'], ['items', 'Por producto']], st.mode, 'mode')}
       ${st.mode === 'account' ? html`<div class="opt">${[...accs(), ...(open().some(l => !l.seat) ? [{n: 0, name: 'General'}] : [])].map(a => html`<button data-do="acc" data-n="${a.n}" class="${st.acc === a.n ? 'on' : ''}">${a.name} · ${money(open().filter(l => l.seat === a.n).reduce((t, l) => t + l.due, 0))}</button>`)}</div>` : ''}
       ${st.mode === 'equal' ? html`<div class="row between"><span>Personas que faltan por pagar</span><div class="step"><button data-do="parts" data-n="-1" aria-label="Menos">${icon('minus')}</button><b>${st.parts}</b><button data-do="parts" data-n="1" aria-label="Más">${icon('plus')}</button></div></div>` : ''}
       ${st.mode === 'items' ? html`<div class="list">${open().map(l => { const q = st.qty[l.id] || 0, whole = Number.isInteger(l.left); return html`<div data-key="i${l.id}"><button class="grow" style="text-align:left;min-height:40px" data-do="all" data-id="${l.id}"><span class="strong">${l.name}</span><br><span class="small mute">${l.left.toLocaleString('es-CL')} por pagar · ${money(l.due)}${accName(l.seat) ? ` · ${accName(l.seat)}` : ''}</span></button>${whole && l.left > 1 ? html`<div class="step sm"><button data-do="qty" data-id="${l.id}" data-n="-1" aria-label="Menos">${icon('minus')}</button><b>${q}</b><button data-do="qty" data-id="${l.id}" data-n="1" aria-label="Más">${icon('plus')}</button></div>` : html`<button class="btn sm ${q ? 'pri' : ''}" data-do="all" data-id="${l.id}">${q ? html`${icon('check')}Incluido` : 'Incluir'}</button>`}</div>`; })}</div>` : ''}
@@ -54,14 +58,8 @@ export function checkout(order, done, account = 0) {
     pay: async () => {
       const c = calc(), payments = st.pays.map((p, i) => ({method: p.method, amount: i === st.pays.length - 1 ? c.rest : +p.amount || 0})).filter(p => p.amount > 0);
       const seat = st.mode === 'account' ? st.acc : null, r = await post(`orders/${o.id}/checkout`, {key: st.key, mode: st.mode === 'account' ? 'items' : st.mode, parts: st.parts, items: Object.entries(st.qty).filter(([, q]) => q > 0).map(([line, qty]) => ({line: +line, qty})), tip: c.tip, points: c.pts, coupon: st.coupon?.code, payments});
-      if (r.closed) { s.close(); done(null); success(o, r, seat); } else if (seat != null) { s.close(); o = r.order; done(o); success(o, r, seat); } else { toast(`Pago de ${money(r.total)} registrado`); const parts = st.parts, equal = st.mode === 'equal'; o = r.order; done(o); st = s0(); if (equal) Object.assign(st, {mode: 'equal', parts: Math.max(1, parts - 1)}); s.draw(); }
+      play('dispatched'); navigator.vibrate?.(40);
+      if (r.closed) { s.close(); done(null); tableClosed(r.closing, st.pays.at(-1).method === 'cash' ? Math.max(0, (+st.received || c.rest) - c.rest) : 0); } else if (seat != null) { const name = accName(seat) || 'General'; s.close(); o = r.order; done(o); toast(`Cuenta de ${name} pagada · ${money(r.total)}. Faltan ${money(o.due)}`, false, 5000); } else { toast(`Pagaron ${money(r.total)} · faltan ${money(r.order.due)}`, false, 5000); const parts = st.parts, equal = st.mode === 'equal'; o = r.order; done(o); st = s0(); if (equal) Object.assign(st, {mode: 'equal', parts: Math.max(1, parts - 1)}); s.draw(); }
     },
   })});
-}
-
-async function success(o, r, seat) {
-  const {svg, url: full} = await get(`orders/${o.id}/qr`, seat == null ? null : {cuenta: seat}), name = seat == null ? '' : ` · ${o.accounts.find(a => a.n === seat)?.name || 'General'}`;
-  const s = sheet({title: 'Cuenta pagada', ic: 'check', sub: `${o.title}${name} · ${money(r.total)}${r.earned ? ` · ganó ${money(r.earned)} en puntos` : ''}`, body: html`<div class="note green">${icon('heart')}<span>Muestra este código: el cliente ${r.earned ? '' : 'suma sus puntos, '}deja su opinión y descarga su comprobante.</span></div><div class="qr" data-keep></div>`,
-    foot: html`${r.phone ? html`<a class="btn" target="_blank" rel="noopener" href="${wa(r.phone, `¡Gracias por visitarnos! Cuéntanos cómo estuvo todo: ${full}`)}">${icon('chat')}WhatsApp</a>` : ''}<button class="btn pri" data-do="_close">Listo</button>`});
-  s.el.querySelector('.qr').innerHTML = svg;
 }

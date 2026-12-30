@@ -1,4 +1,4 @@
-import {$, bind, empty, get, html, icon, online, post, pulse, render, sheet, tips, toast, opts, readForm} from './core.js';
+import {$, bind, empty, get, html, icon, online, post, pulse, render, sheet, tips, opts, readForm} from './core.js';
 
 export const me = JSON.parse($('#me').textContent);
 export const config = JSON.parse($('#config').textContent);
@@ -6,15 +6,16 @@ export const can = (...caps) => caps.some(c => me.caps.includes(c));
 export const bus = new EventTarget();
 export const badges = {};
 
+// [grupo, icono, secciones]. El primero no se pliega.
 const VIEWS = [
-  ['Operación', [
-    ['inicio', 'Inicio', 'home', []], ['comandero', 'Comandero', 'phone', ['floor', 'charge', 'cash']], ['mostrador', 'Mostrador', 'bag', ['floor']], ['reservas', 'Reservas y fila', 'cal', ['floor', 'cash']], ['caja', 'Caja', 'cash', ['cash']], ['ventas', 'Ventas', 'doc', ['cash', 'finance']],
-  ]],
-  ['Monitores', [['salon', 'Salón', 'table', ['floor', 'charge', 'cash']], ['cocina', 'Monitor de cocina', 'pot', ['kitchen', 'floor']], ['barra', 'Monitor de barra', 'cocktail', ['kitchen', 'floor']], ['entregas', 'Monitor de salón', 'bell', ['floor']]]],
-  ['Producción', [['carta', 'Carta y recetas', 'book', ['menu']], ['bodega', 'Bodega', 'box', ['stock', 'stock_ops']], ['compras', 'Compras', 'truck', ['purchasing']]]],
-  ['Gestión', [['usuarios', 'Usuarios y roles', 'id', ['admin']], ['equipo', 'Equipo', 'users', []], ['clientes', 'Clientes', 'heart', ['crm']], ['finanzas', 'Finanzas', 'chart', ['finance']], ['ajustes', 'Configuración', 'gear', []]]],
-].map(([t, l]) => [t, l.filter(v => !v[3].length || can(...v[3]))]).filter(g => g[1].length);
-const FLAT = VIEWS.flatMap(g => g[1]);
+  ['', '', [['inicio', 'Inicio', 'home', []]]],
+  ['Servicio', 'table', [['salon', 'Salón', 'table', ['floor', 'charge', 'cash']], ['comandero', 'Comandero', 'phone', ['floor', 'charge', 'cash']], ['mostrador', 'Mostrador', 'bag', ['floor']], ['reservas', 'Reservas', 'cal', ['floor', 'cash']]]],
+  ['Caja y ventas', 'cash', [['caja', 'Caja', 'cash', ['cash']], ['ventas', 'Ventas', 'doc', ['cash', 'finance']], ['finanzas', 'Finanzas', 'chart', ['finance']], ['clientes', 'Clientes', 'heart', ['crm']]]],
+  ['Monitores', 'pot', [['cocina', 'Monitor de cocina', 'pot', ['kitchen', 'floor']], ['barra', 'Monitor de barra', 'cocktail', ['kitchen', 'floor']], ['entregas', 'Monitor de salón', 'bell', ['floor']]]],
+  ['Carta y bodega', 'book', [['carta', 'Carta y recetas', 'book', ['menu']], ['bodega', 'Bodega', 'box', ['stock', 'stock_ops']], ['compras', 'Compras', 'truck', ['purchasing']]]],
+  ['Equipo', 'users', [['equipo', 'Equipo', 'users', []], ['usuarios', 'Usuarios y roles', 'id', ['admin']], ['perfil', 'Mi perfil', 'user', []], ['ajustes', 'Configuración', 'gear', []]]],
+].map(([t, ic, l]) => [t, ic, l.filter(v => !v[3].length || can(...v[3]))]).filter(g => g[2].length);
+const FLAT = VIEWS.flatMap(g => g[2]);
 const PHONE = matchMedia('(max-width:860px)'); // en el teléfono, el comandero reemplaza al plano del salón
 const FIRST = {GARZON: ['comandero', 'mostrador', 'reservas', 'equipo'], BARRA: ['barra', 'comandero', 'bodega', 'mostrador'], COCINA: ['cocina', 'bodega', 'equipo', 'inicio'], CAJA: ['comandero', 'caja', 'ventas', 'mostrador'], BODEGA: ['bodega', 'compras', 'inicio', 'equipo']}[me.role] || ['inicio', 'comandero', 'cocina', 'caja'];
 const tabs = FIRST.map(id => FLAT.find(v => v[0] === id)).filter(Boolean);
@@ -27,21 +28,44 @@ export const navigate = go;
 const RAIL = ['salon', 'comandero', 'mostrador', 'cocina', 'barra', 'entregas']; // pantallas de operación: menú angosto para dar espacio
 const SHORT = {salon: 'Salón', cocina: 'Cocina', barra: 'Barra', entregas: 'Retiro'};
 const badge = id => badges[id] ? html`<span class="dot">${badges[id]}</span>` : '';
+
+/** Menú lateral de cada persona: grupos abiertos y ancho. Hasta que elija un ancho, se angosta solo en las pantallas de operación. */
+const MENU = `menu.${me.id}`, GROUPS = VIEWS.map(g => g[0]).filter(Boolean);
+let menu = {}, peek = ''; // peek: grupo de la pantalla actual, abierto solo mientras se usa
+try { menu = JSON.parse(localStorage[MENU]) || {}; } catch { /* primera vez */ }
+const shown = new Set(Array.isArray(menu.open) ? menu.open : FLAT.length <= 10 ? GROUPS : GROUPS.slice(0, 2));
+const isOpen = t => !t || shown.has(t) || peek === t;
+const slim = () => menu.slim ?? RAIL.includes(route);
+const keep = () => { try { localStorage[MENU] = JSON.stringify({...menu, open: [...shown]}); } catch { /* sin almacenamiento: dura hasta cerrar */ } };
+const tip = (text, on = slim()) => on ? html`data-tip="${text}" data-side="1"` : '';
+const link = v => html`<a class="nav ${v[0] === route ? 'on' : ''}" href="#/${v[0]}" ${v[0] === route ? html`aria-current="page"` : ''} ${tip(v[1])}>${icon(v[2])}<span>${v[1]}</span>${badge(v[0])}</a>`;
+
+/** Deja a la vista lo que se acaba de abrir, cuando termina de desplegarse. */
+const reveal = q => setTimeout(() => $('#side').querySelector(q)?.scrollIntoView({block: 'nearest', behavior: 'smooth'}), 240);
+
 export function drawShell() {
+  $('#app').classList.toggle('rail', slim());
   render($('#side'), html`<div class="logo"><b>${icon('plate')}</b><span>${config.restaurant_name}<small>Gestión inteligente</small></span></div>
-    ${VIEWS.map(([t, l]) => html`<h4>${t}</h4>${l.filter(v => v[0] !== 'ajustes').map(v => html`<a class="nav ${v[0] === route ? 'on' : ''}" href="#/${v[0]}" title="${v[1]}">${icon(v[2])}<span>${v[1]}</span>${badges[v[0]] ? html`<span class="dot" style="margin-left:auto">${badges[v[0]]}</span>` : ''}</a>`)}`)}<div class="pin"><a class="nav ${route === 'ajustes' ? 'on' : ''}" href="#/ajustes" title="Configuración">${icon('gear')}<span>Configuración</span></a></div>`);
+    <div class="menu">${VIEWS.map(([t, ic, all]) => { const l = all.filter(v => v[0] !== 'ajustes'), open = isOpen(t); return !l.length ? '' : !t ? l.map(link) : html`<section class="mg ${open ? '' : 'shut'} ${l.some(v => v[0] === route) ? 'here' : ''}" data-key="g${t}"><button class="mh" data-do="fold" data-v="${t}" aria-expanded="${open}" ${tip(open ? `Ocultar ${t}` : t)}><i>${icon(ic)}</i><span>${t}</span>${!open && l.some(v => badges[v[0]]) ? html`<b class="dot bare" role="img" aria-label="Con avisos"></b>` : ''}${icon('chev')}</button><div class="mb"><div>${l.map(link)}</div></div></section>`; })}</div>
+    <div class="pin">${link(['ajustes', 'Configuración', 'gear'])}<button class="nav" data-do="slim" aria-expanded="${!slim()}" ${tip('Mostrar el menú completo')}>${icon('fold')}<span>Contraer menú</span></button></div>`);
   $('#gear').innerHTML = icon('gear');
   render($('#tabs'), html`${tabs.map(v => html`<button data-do="go" data-id="${v[0]}" class="${v[0] === route ? 'on' : ''}">${icon(v[2])}<span>${SHORT[v[0]] || v[1].split(' ')[0]}</span>${badges[v[0]] ? html`<span class="dot">${badges[v[0]]}</span>` : ''}</button>`)}<button data-do="more" class="${tabs.some(v => v[0] === route) ? '' : 'on'}">${icon('more')}<span>Más</span></button>`);
 }
+bind($('#side'), {
+  fold: el => { const t = el.dataset.v; if (isOpen(t)) { shown.delete(t); if (peek === t) peek = ''; } else { shown.add(t); reveal(`[data-key="g${t}"]`); } keep(); drawShell(); },
+  slim: () => { menu.slim = !slim(); keep(); drawShell(); },
+});
+// Las pantallas que se ajustan al ancho disponible (el plano) se redibujan al terminar la animación.
+$('#side').addEventListener('transitionend', e => { const v = current?.view; if (e.target.id === 'side' && v?.ready && v.ticks) render($('#view'), v.render()); });
 bind($('#tabs'), {
   go: el => go(el.dataset.id),
-  more: () => sheet({title: 'Todas las secciones', body: html`${VIEWS.map(([t, l]) => html`<div><h3>${t}</h3>${l.filter(v => v[0] !== 'salon').map(v => html`<button class="nav" data-do="pick" data-id="${v[0]}">${icon(v[2])}${v[1]}${badge(v[0])}</button>`)}</div>`)}`, actions: s => ({pick: el => { s.close(); go(el.dataset.id); }})}),
+  more: () => sheet({title: 'Todas las secciones', body: html`${VIEWS.map(([t, , l]) => html`<div class="all">${t ? html`<h3>${t}</h3>` : ''}${l.filter(v => v[0] !== 'salon').map(v => html`<button class="nav" data-do="pick" data-id="${v[0]}">${icon(v[2])}${v[1]}${badge(v[0])}</button>`)}</div>`)}`, actions: s => ({pick: el => { s.close(); go(el.dataset.id); }})}),
 });
 bind($('#top'), {
   gear: () => go('ajustes'),
-  user: () => sheet({title: me.name, sub: me.role_name, body: html`<button class="btn full" data-do="profile">${icon('id')}Mi perfil y contraseña</button><button class="btn full" data-do="swap">${icon('swap')}Cambiar de usuario con PIN</button>
+  user: () => sheet({title: me.name, sub: me.role_name, body: html`<button class="btn full" data-do="profile">${icon('id')}Mi perfil</button>${can('floor') ? html`<button class="btn full" data-do="shift">${icon('star')}Mi turno y mis opiniones</button>` : ''}<button class="btn full" data-do="swap">${icon('swap')}Cambiar de usuario con PIN</button>
       <form method="post" action="/salir/"><input type="hidden" name="csrfmiddlewaretoken" value="${document.cookie.match(/csrftoken=([^;]+)/)?.[1] || ''}"><button class="btn red full">${icon('out')}Cerrar sesión</button></form>`,
-    actions: s => ({profile: async () => { s.close(); (await import('./views/_perfil.js')).default(); }, swap: () => { s.close(); pinPad('Cambiar de usuario', async d => { await post('switch', d); location.hash = ''; location.reload(); }); }})}),
+    actions: s => ({shift: async () => { s.close(); await (await import('./views/_cierre.js')).myShift(); }, profile: async () => { s.close(); go('perfil'); }, swap: () => { s.close(); pinPad('Cambiar de usuario', async d => { await post('switch', d); location.hash = ''; location.reload(); }); }})}),
 });
 export async function pinPad(title, done) {
   const {rows} = await get('people');
@@ -66,10 +90,11 @@ async function open() {
   const root = $('#view'), abort = new AbortController(), me_ = current = {abort};
   $('#title').textContent = document.title = def[1];
   root.className = 'view';
-  $('#app').classList.toggle('rail', RAIL.includes(id));
+  peek = VIEWS.find(g => g[2].includes(def))[0];
   document.body.classList.remove('mono');
   root.replaceChildren();
   drawShell();
+  reveal('.menu .nav.on');
   try {
     const make = (await import(`./views/${id}.js`).catch(outdated)).default;
     if (current !== me_) return;
@@ -112,5 +137,8 @@ const fit = () => document.documentElement.style.setProperty('--vvh', `${Math.ro
 if (window.visualViewport) { fit(); visualViewport.addEventListener('resize', fit); }
 tips();
 open();
+requestAnimationFrame(() => requestAnimationFrame(() => $('#app').classList.add('live-menu'))); // sin animar la primera carga
 pulse(refresh);
+if (can('floor', 'charge', 'cash', 'crm')) import('./views/_cierre.js').catch(() => {});
+if (can('floor', 'charge', 'cash', 'price', 'finance')) import('./views/_solicitudes.js').catch(() => {});
 export {readForm};

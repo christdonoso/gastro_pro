@@ -93,6 +93,6 @@ def surveys(request, data):
     last = rows.filter(at__gte=timezone.now() - timedelta(days=30))
     people = {s.pk: opinion_by(s) for s in rows[:100]}
     return {'google': bool(Config.get().review_url), 'average': last.aggregate(a=Avg('rating'))['a'], 'count': last.count(), 'dist': [last.filter(rating=n).count() for n in range(1, 6)],
-            'rows': [{'id': s.pk, 'rating': s.rating, 'comment': s.comment, 'at': s.at, 'resolved': s.resolved, 'title': s.order.title + next((f" · {a['name']}" for a in s.order.accounts if a['n'] == s.seat), ''),
+            'rows': [{'id': s.pk, 'rating': s.rating, 'service': s.service, 'low': s.low, 'comment': s.comment, 'at': s.at, 'resolved': s.resolved, 'title': s.order.title + next((f" · {a['name']}" for a in s.order.accounts if a['n'] == s.seat), ''),
                       'waiter': s.order.waiter.first_name if s.order.waiter else '', 'customer': people[s.pk].name if people[s.pk] else '',
                       'phone': people[s.pk].phone if people[s.pk] else ''} for s in rows[:100]]}

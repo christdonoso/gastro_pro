@@ -13,7 +13,7 @@ const PARAMS = {
     {section: 'Datos del local', icon: 'home', hint: 'Aparecen en la carta, la precuenta y los comprobantes'}, {name: 'restaurant_name', label: 'Nombre', required: true, half: true, max: 80}, {name: 'legal_name', label: 'Razón social', half: true, max: 120}, {name: 'rut', label: 'RUT', half: true, max: 12}, {name: 'address', label: 'Dirección', half: true, max: 160},
     {section: 'Enlaces', icon: 'qr', hint: 'Para los códigos QR y las reseñas'}, {name: 'public_url', label: 'Dirección web pública', type: 'url', half: true, max: 200, place: 'https://', hint: 'Vacía usa la dirección con la que entras.'}, {name: 'review_url', label: 'Enlace para reseñas en Google', type: 'url', half: true, max: 200, place: 'https://', hint: 'En tu Perfil de Empresa de Google elige «Pedir reseñas» y copia el enlace. Vacío no muestra el botón.'}],
   servicio: [
-    {section: 'Mesas y comandas', icon: 'table', hint: 'Cuándo una mesa pide atención en el plano y el comandero'}, n('no_order_alert', 'Mesa abierta sin pedir', 'min'), n('wait_alert', 'Espera máxima de un producto', 'min', 'O su tiempo de preparación, si es mayor.'), n('counter_alert', 'Venta de mostrador demorada', 'min'), n('turn_minutes', 'Duración estimada de una mesa', 'min', 'Para reservas y fila de espera.'), n('booking_notice', 'Mostrar la reserva en la mesa', 'min antes'),
+    {section: 'Mesas y comandas', icon: 'table', hint: 'Cuándo una mesa pide atención en el plano y el comandero'}, n('no_order_alert', 'Mesa abierta sin pedir', 'min'), n('wait_alert', 'Espera máxima de un producto', 'min', 'O su tiempo de preparación, si es mayor.'), n('counter_alert', 'Venta de mostrador demorada', 'min'), n('booking_notice', 'Mostrar la reserva en la mesa', 'min antes'),
     {section: 'Monitor de cocina', icon: 'pot', hint: 'Minutos desde que llega la comanda'}, n('kitchen_mid', 'Amarillo: con retraso', 'min'), n('kitchen_late', 'Rojo: urgente', 'min'),
     {section: 'Monitor de barra', icon: 'cocktail', hint: 'Minutos desde que llega la comanda'}, n('bar_mid', 'Amarillo: con retraso', 'min'), n('bar_late', 'Rojo: urgente', 'min'),
     {section: 'Retiro y demanda', icon: 'bell'}, n('pickup_alert', 'Producto listo sin retirar', 'min', 'Se marca en rojo en el Monitor de salón y el comandero.'), n('rush_count', 'Aviso de alta demanda', 'en espera', 'Comandas sin empezar al mismo tiempo.'),
@@ -22,6 +22,7 @@ const PARAMS = {
     {section: 'Propina', icon: 'heart'}, n('tip_rate', 'Propina sugerida', '%'), n('tip_floor_share', 'Parte para el salón', '%', 'El resto va a cocina y barra según sus turnos. El reparto debe acordarlo el equipo.'),
     {section: 'Clientes frecuentes', icon: 'star'}, {name: 'points_rate', label: 'Puntos por compra', type: 'decimal', suf: '%', half: true, required: true, hint: '1 punto equivale a $1 de descuento.'},
     {section: 'Comisiones por medio de pago', icon: 'card', hint: 'Valores de ejemplo: usa los de tu contrato para que la conciliación sea exacta'}, ...FEES.map(([k, label]) => ({name: 'fee_' + k, label, type: 'decimal', suf: '%', half: true, required: true})),
+    {section: 'Turno de caja', icon: 'clock', hint: 'La caja nunca se cierra sola: el turno puede terminar después de medianoche'}, n('shift_hours', 'Recordar el cierre después de', 'horas', 'Solo muestra un aviso; se puede seguir atendiendo.'),
     {section: 'Equipo', icon: 'users'}, n('weekly_hours', 'Jornada semanal', 'horas')],
 };
 export default ({draw, reload, params}) => {
@@ -48,7 +49,7 @@ export default ({draw, reload, params}) => {
     render: () => html`<div class="page">${admin ? seg([['local', 'Local'], ['carta', 'Carta digital'], ['servicio', 'Servicio y monitores'], ['cobros', 'Cobros y propinas'], ['cajas', 'Cajas'], ['qr', 'QR de mesas'], ['equipo', 'Este equipo'], ['registro', 'Registro']], tab, 'tab') : ''}${views[tab]()}</div>`,
     actions: {
       tab: async el => { tab = el.dataset.v; await reload(); paint(); }, register: el => register(s.reg.rows.find(r => r.id === +el.dataset.id)), regToggle: async el => { const r = s.reg.rows.find(x => x.id === +el.dataset.id); s.reg = await post('registers', {id: r.id, name: r.name, active: !r.active}); draw(); toast(r.active ? 'Caja desactivada' : 'Caja activada'); }, print: () => print(),
-      ...desk.actions, ...soundActions(draw), phone: phoneAccess, profile: async () => (await import('./_perfil.js')).default(),
+      ...desk.actions, ...soundActions(draw), phone: phoneAccess, profile: () => { location.hash = '#/perfil'; },
       save: async form => {
         const d = readForm(form, PARAMS[tab]);
         if (tab === 'cobros') { d.fees = {}; for (const [k] of FEES) { d.fees[k] = d['fee_' + k]; delete d['fee_' + k]; } }

@@ -7,7 +7,7 @@ from django.core.validators import URLValidator
 from apps.core.http import to_int, to_phone, to_text, to_time
 
 TAGS = ('sin_gluten', 'sin_lactosa', 'vegetariano', 'vegano', 'picante')
-LANGS = ('en', 'fr')
+LANGS = ('en',)
 
 DEFAULTS = {
     # Aspecto
@@ -35,7 +35,8 @@ TEXTS = {'pop_title': ('Título del aviso', 80), 'pop_text': ('Texto del aviso',
 
 def style(config):
     """Ajustes guardados sobre los valores por defecto."""
-    return DEFAULTS | {k: v for k, v in (config.carta or {}).items() if k in DEFAULTS}
+    saved = DEFAULTS | {k: v for k, v in (config.carta or {}).items() if k in DEFAULTS}
+    return saved | {'langs': [x for x in saved['langs'] if x in LANGS]}
 
 
 def handle(value, label):

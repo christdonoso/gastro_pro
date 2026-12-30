@@ -1,6 +1,9 @@
 """Puntos: de quién es cada cuenta, cuánto gana y cuánto puede usar."""
 from collections import defaultdict
 
+from django.db.models import F
+from django.db.models.functions import Greatest
+
 from apps.core.models import Config
 
 from .models import Customer, PointEntry
@@ -51,6 +54,22 @@ def credit(order, customer, seat=None):
         if not sale.customer_id and {l.line.seat if l.line else 0 for l in sale.lines.all()} == {seat} or seat is None:
             sale.customer = sale.customer or customer
         sale.save(update_fields=['points_earned', 'customer'])
+
+
+def refund(sale, seat, net, used):
+    """Al devolver un producto: el cliente recupera los puntos que usó en él y deja de ganar los que le dio."""
+    spent = sale.entries.filter(points__lt=0).first()
+    if spent and used:  # se rebaja el canje original: no es una ganancia nueva
+        Customer.objects.filter(pk=spent.customer_id).update(points=F('points') + used)
+        PointEntry.objects.filter(pk=spent.pk).update(points=spent.points + used)
+        sale.points_used -= used
+    earned = {e.seat: e for e in sale.entries.filter(points__gt=0)}
+    entry = earned.get(seat) or earned.get(None)
+    lost = min(points_for(net), entry.points) if entry else 0
+    if lost:
+        Customer.objects.filter(pk=entry.customer_id).update(points=Greatest(0, F('points') - lost))
+        PointEntry.objects.filter(pk=entry.pk).update(points=entry.points - lost)
+        sale.points_earned = max(0, sale.points_earned - lost)
 
 
 def revert(sale):

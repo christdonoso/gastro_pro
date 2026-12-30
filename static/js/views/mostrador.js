@@ -11,7 +11,7 @@ export default ({draw, reload, root}) => {
   const find = () => s.orders.find(o => o.id === sel);
   function show(id) {
     sel = id;
-    panel = orderPanel({key: id ? `o${id}` : 'new', title: draft?.label || 'Venta de mostrador', order: find, table: () => null, names: () => s.names, waiters: () => s.waiters, closed: () => !(find() ? s.registers.find(r => r.id === find().register)?.open : s.cash_open), overdue: () => s.shift.overdue, draw,
+    panel = orderPanel({key: id ? `o${id}` : 'new', title: draft?.label || 'Venta de mostrador', order: find, table: () => null, names: () => s.names, waiters: () => s.waiters, closed: () => !(find() ? s.registers.find(r => r.id === find().register)?.open : s.cash_open), draw,
       create: async () => ({...draft}), changed: o => { if (!o) { sel = panel = null; return reload(); } const i = s.orders.findIndex(x => x.id === o.id); i < 0 ? s.orders.push(o) : s.orders[i] = o; if (!sel) return show(o.id); draw(); }, close: () => { sel = panel = null; draw(); }});
     draw();
     panel.focus(root);

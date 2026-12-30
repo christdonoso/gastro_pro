@@ -62,3 +62,5 @@ body.carta::before{content:"";position:fixed;inset:0;z-index:-1;background:var(-
 }
 @media(prefers-reduced-motion:reduce){.carta *{animation:none!important;transition:none!important}}
 .vista{scrollbar-width:none}.vista::-webkit-scrollbar{display:none}
+.trae{list-style:none;margin:14px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:8px;justify-content:center}.trae li{padding:7px 14px;border:1px solid currentColor;border-radius:99px;font-size:14px}.trae b{margin-right:3px}
+.flav{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}.flav i{padding:2px 9px;border:1px solid var(--line-c);border-radius:99px;font:600 12.5px/1.45 var(--c-body);color:var(--c-ink)}.flav i.no{opacity:.5;text-decoration:line-through}.about .flav{justify-content:center;margin:14px 0}.grp button:disabled{opacity:.45;cursor:not-allowed}

@@ -55,6 +55,8 @@ class Category(models.Model):
 
 
 class ModifierGroup(models.Model):
+    """Pregunta al pedir. Con `variety`, sus opciones son insumos intercambiables (latas de distintos sabores) y la cantidad la pone cada receta."""
+    variety = models.BooleanField(default=False)
     name = models.CharField(max_length=60)
     min_choices = models.PositiveSmallIntegerField(default=0)
     max_choices = models.PositiveSmallIntegerField(default=1)
@@ -67,15 +69,27 @@ class ModifierGroup(models.Model):
 
 
 class Modifier(models.Model):
-    """`ingredient` + `quantity` ajusta la receta: positivo agrega, negativo quita."""
+    """`ingredient` + `quantity` ajusta la receta: positivo agrega, negativo quita. En una variedad la cantidad viene de la receta."""
     group = models.ForeignKey(ModifierGroup, on_delete=models.CASCADE, related_name='options')
     name = models.CharField(max_length=60)
     price = models.IntegerField(default=0)
     ingredient = models.ForeignKey('stock.Ingredient', null=True, blank=True, on_delete=models.PROTECT, related_name='+')
     quantity = models.DecimalField(max_digits=12, decimal_places=3, default=0)
+    paused = models.BooleanField(default=False)
 
     class Meta:
         ordering = ('id',)
+
+
+def guess_course(station, category):
+    """Tiempo del servicio según dónde se prepara y su categoría. Solo ordena la salida cuando el garzón envía por tiempos."""
+    import unicodedata
+    words = unicodedata.normalize('NFD', f'{category.name} {station.name}'.lower())
+    if station.area == 'barra':
+        return 0
+    if any(w in words for w in ('postre', 'dulce', 'helado', 'torta')):
+        return 3
+    return 1 if any(w in words for w in ('entrada', 'picar', 'picoteo', 'compartir', 'tabla', 'aperitivo')) else 2
 
 
 class Product(models.Model):
@@ -98,9 +112,17 @@ class Product(models.Model):
     stock_out = models.BooleanField(default=False, editable=False)
     track_stock = models.BooleanField(default=True)
     groups = models.ManyToManyField(ModifierGroup, blank=True, related_name='products')
+    options_out = models.JSONField(default=list, blank=True, editable=False)  # variedades agotadas, según stock
+
+    ASKS = ('groups__options', 'recipe__group__options')  # lo que hay que precargar para usar asks()
 
     class Meta:
         ordering = ('category__position', 'name')
+
+    def asks(self):
+        """Todo lo que se pregunta al pedirlo: [(grupo, opciones)]. Las variedades salen de la receta."""
+        rows = [(r.group, [m for m in r.group.options.all() if not r.only or m.pk in r.only]) for r in self.recipe.all() if r.group_id]
+        return rows + [(g, list(g.options.all())) for g in self.groups.all()]
 
     @property
     def available(self):
@@ -108,6 +130,34 @@ class Product(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class Combo(models.Model):
+    """Producto que agrupa otros por un precio fijo («2 mojitos por $9.990»).
+
+    El precio, la foto y la categoría son los de `product`. Al venderlo, cada unidad se comanda por separado y descuenta su propia receta.
+    """
+    product = models.OneToOneField(Product, on_delete=models.CASCADE, related_name='combo')
+    days = models.JSONField(default=list, blank=True)
+    start = models.TimeField(null=True, blank=True)
+    end = models.TimeField(null=True, blank=True)
+
+    def live(self, now):
+        return on_schedule(self.days, self.start, self.end, now)
+
+    def units(self):
+        """Un producto por cada unidad incluida."""
+        return [item.product for item in self.items.all() for _ in range(item.qty)]
+
+
+class ComboItem(models.Model):
+    combo = models.ForeignKey(Combo, on_delete=models.CASCADE, related_name='items')
+    product = models.ForeignKey(Product, on_delete=models.PROTECT, related_name='in_combos')
+    qty = models.PositiveSmallIntegerField(default=1)
+
+    class Meta:
+        ordering = ('id',)
+        constraints = [models.UniqueConstraint(fields=('combo', 'product'), name='product_once_per_combo')]
 
 
 class Promotion(models.Model):

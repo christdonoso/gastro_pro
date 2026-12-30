@@ -67,8 +67,8 @@ def pnl(request, data):
     for r in payments.values('sale__channel').annotate(f=Sum('fee')):
         centers[r['sale__channel']]['fees'] += r['f']
     daily = defaultdict(float)
-    for at, s, d in sales.values_list('at', 'subtotal', 'discount'):
-        daily[timezone.localtime(at).date()] += (s - d) / VAT
+    for day, s, d in sales.values_list('session__day', 'subtotal', 'discount'):
+        daily[day] += (s - d) / VAT
     days = [first + timedelta(days=n) for n in range(min((last - first).days + 1, 92))]
     fixed = sum(expenses.values())
     channel_names = dict(CHANNELS)
@@ -89,7 +89,7 @@ def pnl(request, data):
 @api('finance')
 def reconcile(request, data):
     """Ventas del POS menos comisión esperada contra lo abonado en banco."""
-    start, end, first, last = period(data, 'week')
+    start, end, first, last = period(data, 'week', calendar=True)  # el banco separa los días a medianoche
     cells = defaultdict(lambda: [0, 0, 0])
     for p in Payment.objects.filter(sale__voided_at=None, sale__at__gte=start, sale__at__lt=end).exclude(method='cash').select_related('sale'):
         cell = cells[(timezone.localtime(p.sale.at).date(), GROUP[p.method])]
@@ -146,8 +146,7 @@ def cashflow(request, data):
     today = timezone.localdate()
     since = timezone.now() - timedelta(days=28)
     sums, seen, oldest = defaultdict(int), defaultdict(set), None
-    for at, total, tip in Sale.objects.filter(voided_at=None, at__gte=since).values_list('at', 'total', 'tip'):
-        day = timezone.localtime(at).date()
+    for day, total, tip in Sale.objects.filter(voided_at=None, at__gte=since).values_list('session__day', 'total', 'tip'):
         if day < today:
             sums[day.weekday()] += total - tip
             seen[day.weekday()].add(day)

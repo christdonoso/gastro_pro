@@ -48,10 +48,15 @@ class Ingredient(models.Model):
 
 
 class RecipeLine(models.Model):
-    """Línea de receta de un producto o de una preparación (exactamente uno de los dos)."""
+    """Línea de receta de un producto o de una preparación (exactamente uno de los dos).
+
+    Usa un insumo fijo o, solo en productos, una variedad (`group`): qué insumo se descuenta se elige al pedir. `only` limita las opciones; vacío, todas.
+    """
     product = models.ForeignKey('menu.Product', null=True, on_delete=models.CASCADE, related_name='recipe')
     prep = models.ForeignKey(Ingredient, null=True, on_delete=models.CASCADE, related_name='recipe')
-    ingredient = models.ForeignKey(Ingredient, on_delete=models.PROTECT, related_name='used_in')
+    ingredient = models.ForeignKey(Ingredient, null=True, on_delete=models.PROTECT, related_name='used_in')
+    group = models.ForeignKey('menu.ModifierGroup', null=True, on_delete=models.PROTECT, related_name='recipes')
+    only = models.JSONField(default=list, blank=True)
     quantity = models.DecimalField(max_digits=12, decimal_places=3)
     waste_pct = models.PositiveSmallIntegerField(default=0)
 
@@ -60,6 +65,9 @@ class RecipeLine(models.Model):
         constraints = [models.CheckConstraint(
             condition=models.Q(product__isnull=False, prep__isnull=True) | models.Q(product__isnull=True, prep__isnull=False),
             name='recipe_one_owner',
+        ), models.CheckConstraint(
+            condition=models.Q(ingredient__isnull=False, group__isnull=True) | models.Q(ingredient__isnull=True, group__isnull=False, prep__isnull=True),
+            name='recipe_one_source',
         )]
 
 
@@ -79,7 +87,7 @@ class Movement(models.Model):
     KINDS = [(SALE, 'Consumo'), (BUY, 'Compra'), (WASTE, 'Merma'), (COUNT, 'Ajuste de conteo'),
              (PRODUCE, 'Producción'), (INITIAL, 'Stock inicial')]
     REASONS = [('expired', 'Caducidad'), ('cooking', 'Error de cocción'), ('broken', 'Rotura'),
-               ('staff', 'Consumo de personal'), ('void', 'Plato anulado'), ('other', 'Otro')]
+               ('staff', 'Consumo de personal'), ('void', 'Plato anulado'), ('return', 'Devolución de cliente'), ('other', 'Otro')]
     ingredient = models.ForeignKey(Ingredient, on_delete=models.CASCADE, related_name='movements')
     kind = models.CharField(max_length=8, choices=KINDS)
     quantity = models.DecimalField(max_digits=14, decimal_places=3)

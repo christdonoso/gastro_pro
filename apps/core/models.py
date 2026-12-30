@@ -3,11 +3,11 @@ from django.contrib.auth.hashers import check_password, make_password
 from django.db import models
 from django.db.models import F
 
-FLOOR, CHARGE, CASH, VOID, KITCHEN, STOCK_OPS, STOCK, MENU, PURCHASING, TEAM, FINANCE, CRM, ADMIN = (
+FLOOR, CHARGE, CASH, VOID, KITCHEN, STOCK_OPS, STOCK, MENU, PURCHASING, TEAM, FINANCE, CRM, ADMIN, PRICE = (
     'floor', 'charge', 'cash', 'void', 'kitchen', 'stock_ops', 'stock', 'menu', 'purchasing', 'team',
-    'finance', 'crm', 'admin',
+    'finance', 'crm', 'admin', 'price',
 )
-ALL = {FLOOR, CHARGE, CASH, VOID, KITCHEN, STOCK_OPS, STOCK, MENU, PURCHASING, TEAM, FINANCE, CRM, ADMIN}
+ALL = {FLOOR, CHARGE, CASH, VOID, KITCHEN, STOCK_OPS, STOCK, MENU, PURCHASING, TEAM, FINANCE, CRM, ADMIN, PRICE}
 
 
 class Staff(models.Model):
@@ -16,7 +16,7 @@ class Staff(models.Model):
         ('COCINA', 'Cocina'), ('BARRA', 'Barra'), ('BODEGA', 'Bodega'),
     ]
     EMPLOYMENT = [('full', 'Jornada completa'), ('part', 'Jornada parcial'), ('temp', 'Temporal')]
-    GRANTS = {'cash': 'Abrir y cerrar caja', 'void': 'Descuentos y anulaciones', 'menu': 'Precios y carta', 'finance': 'Reportes financieros', 'purchasing': 'Compras y proveedores', 'stock': 'Administrar bodega'}
+    GRANTS = {'cash': 'Abrir y cerrar caja', 'price': 'Aprobar descuentos y cortesías', 'void': 'Anulaciones y devoluciones', 'menu': 'Precios y carta', 'finance': 'Reportes financieros', 'purchasing': 'Compras y proveedores', 'stock': 'Administrar bodega'}
     CAPS = {
         'ADMIN': ALL,
         'SUPERVISOR': ALL - {ADMIN, FINANCE},
@@ -88,9 +88,9 @@ class Config(models.Model):
     consume_on = models.CharField(max_length=6, choices=CONSUME, default='ready')
     qr_ordering = models.BooleanField(default=True)
     wait_alert = models.PositiveSmallIntegerField(default=15)
-    turn_minutes = models.PositiveSmallIntegerField(default=90)
     weekly_hours = models.PositiveSmallIntegerField(default=42)
     fees = models.JSONField(default=default_fees)
+    shift_hours = models.PositiveSmallIntegerField(default=18)  # desde cuándo recordar que la caja sigue abierta
     # Avisos por tiempo, en minutos
     no_order_alert = models.PositiveSmallIntegerField(default=8)
     counter_alert = models.PositiveSmallIntegerField(default=40)

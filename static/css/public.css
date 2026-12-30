@@ -5,3 +5,4 @@ body{background:var(--bg);min-height:100dvh}
 .rate{display:flex;justify-content:center;gap:6px}.rate button{width:52px;height:52px;border-radius:15px;font-size:31px;color:#CBD5E1}.rate .on{color:#F59E0B}
 
 .pts{border-color:#C7D2FE;background:#F5F7FF}.opt.two{display:grid;grid-template-columns:1fr 1fr}.opt.two button{justify-content:center;text-align:center;padding:8px 10px;min-height:52px}
+.rate.sm button{width:44px;height:44px;font-size:26px}

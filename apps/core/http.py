@@ -181,10 +181,14 @@ def to_phone(value, required=False):
     return digits
 
 
-def period(data, default='today'):
-    """Rango [desde, hasta) a partir de `range` o de `from`/`to`."""
+def period(data, default='today', calendar=False):
+    """Rango [desde, hasta) a partir de `range` o de `from`/`to`.
+
+    Los días son jornadas: lo vendido de madrugada queda en el día en que se abrió la caja. `calendar` corta a medianoche.
+    """
     from datetime import timedelta
-    today = timezone.localdate()
+    from apps.team.services import business_day, day_begins
+    today = timezone.localdate() if calendar else business_day()
     if data.get('from'):
         start, end = to_date(data['from'], 'Desde', True), to_date(data.get('to') or data['from'], 'Hasta', True)
     else:
@@ -194,7 +198,8 @@ def period(data, default='today'):
         end = start if name == 'yesterday' else today
     if end < start:
         raise ValueError('El rango de fechas está invertido.')
-    return day_start(start), day_start(end + timedelta(days=1)), start, end
+    begins = day_start if calendar else day_begins
+    return begins(start), begins(end + timedelta(days=1)), start, end
 
 
 def day_start(day):

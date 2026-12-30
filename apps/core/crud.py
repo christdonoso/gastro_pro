@@ -4,7 +4,7 @@ from django.db.models import ManyToManyField
 
 from apps.crm.models import Coupon, Customer
 from apps.finance.models import Deposit
-from apps.menu.models import Category, Modifier, ModifierGroup, Product, Promotion, Station
+from apps.menu.models import Category, Modifier, ModifierGroup, Product, Promotion, Station, guess_course
 from apps.purchasing.models import Bill, Supplier
 from apps.salon.models import Room
 from apps.stock.models import Ingredient, Warehouse
@@ -102,11 +102,17 @@ def collection(request, data, name):
             setattr(obj, field.attname, coerce(field, data[field_name]))
     if name == 'ingredient' and obj.sku and Ingredient.objects.filter(sku__iexact=obj.sku).exclude(pk=obj.pk).exists():
         raise ValueError(f'El código {obj.sku} ya lo usa otro insumo.')
+    if name == 'product' and 'course' not in data and obj.station_id and obj.category_id:
+        before = model.objects.select_related('station', 'category').filter(pk=pk).first() if pk else None
+        if not before or before.course == guess_course(before.station, before.category):  # lo elegido a mano en otra versión se respeta
+            obj.course = guess_course(obj.station, obj.category)
     obj.full_clean()
     obj.save()
     if name == 'ingredient' and not obj.sku:
         obj.sku = f'INS-{obj.pk:04}'
         obj.save(update_fields=['sku'])
+    if name == 'product' and 'groups' in many:  # las variedades se agregan en la receta
+        many['groups'] = list(ModifierGroup.objects.filter(pk__in=many['groups'], variety=False).values_list('pk', flat=True))
     for field_name, ids in many.items():
         getattr(obj, field_name).set(ids)
     if name in ('product', 'ingredient', 'modifier'):
@@ -127,5 +133,9 @@ def remove(request, data, name, pk):
         raise ValueError('Tiene movimientos registrados. Desactívalo en su lugar.')
     if name == 'bill' and obj.lines.exists():
         raise ValueError('Este documento movió bodega. Anúlalo en Compras → Facturas.')
+    if name == 'group' and obj.recipes.exists():
+        raise ValueError(f'«{obj.name}» está en la receta de {obj.recipes.first().product.name}. Quítala de ahí primero.')
+    if name == 'product' and obj.in_combos.exists():
+        raise ValueError(f'Es parte del combo «{obj.in_combos.first().combo.product.name}». Quítalo de ahí primero.')
     obj.delete()
     Pulse.bump(*topics)

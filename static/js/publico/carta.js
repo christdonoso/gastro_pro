@@ -1,5 +1,5 @@
 // Carta digital que abre el cliente con el QR. Dentro de Configuración también funciona como vista previa.
-import {$, bind, html, icon, money, norm, raw, render, request, send, toast} from '../core.js';
+import {$, asksOf, bind, html, icon, money, norm, raw, render, request, send, toast} from '../core.js';
 import {ctx, initial, place, poll, token} from './base.js';
 import {applyStyle} from './_estilo.js';
 import {LANGS, TAGS, lang, setLang, t, tagName, tr} from './_textos.js';
@@ -16,7 +16,8 @@ const SHAPES = {
 };
 const mark = name => line(SHAPES[name]);
 const product = id => d.products.find(p => p.id === id), group = id => d.groups.find(g => g.id === id), option = id => d.groups.flatMap(g => g.options).find(o => o.id === id);
-const unit = i => product(i.product).final + i.mods.reduce((s, m) => s + option(m).price, 0), total = () => cart.reduce((s, i) => s + unit(i) * i.qty, 0);
+const chosen = i => (i.parts || [i]).flatMap(u => u.mods);
+const unit = i => product(i.product).final + chosen(i).reduce((s, m) => s + option(m).price, 0), total = () => cart.reduce((s, i) => s + unit(i) * i.qty, 0);
 const ordering = () => d.ordering && d.open;
 /** Etiqueta de oferta: porcentaje si baja el precio; si no (2x1, combo), el nombre de la promoción. */
 const offer = p => p.final < p.price ? `-${Math.round((1 - p.final / p.price) * 100)}%` : p.promo;
@@ -30,9 +31,12 @@ function compose() {
 }
 const sections = () => { const out = []; for (const c of d.categories) if (!out.includes(c.section)) out.push(c.section); return d.style.tabs ? out : ['']; };
 
+/** Sabores que se eligen al pedir, a la vista en la carta. Los agotados van tachados. */
+const flavors = p => { const g = p.combo ? null : asksOf(p, d.groups).find(g => g.variety); return g ? html`<span class="flav">${g.options.map(o => html`<i class="${o.out ? 'no' : ''}">${o.name}</i>`)}</span>` : ''; };
+
 function dish(p, where = '') {
   const photo = p.image && d.style.dish !== 'simple';
-  return html`<button class="dish ${photo ? '' : 'plain'} ${p.out ? 'out' : ''}" data-key="${where}${p.id}" data-do="open" data-id="${p.id}"><span class="dt"><strong>${tr(p)}</strong>${tr(p, 'description') ? html`<span class="desc">${tr(p, 'description')}</span>` : ''}${marks(p)}<span class="pr">${price(p)}</span></span>${photo ? html`<img src="${p.image}" alt="" loading="lazy">` : ''}${p.out ? html`<em class="off">${t('out')}</em>` : offer(p) ? html`<em class="off">${offer(p)}</em>` : ''}</button>`;
+  return html`<button class="dish ${photo ? '' : 'plain'} ${p.out ? 'out' : ''}" data-key="${where}${p.id}" data-do="open" data-id="${p.id}"><span class="dt"><strong>${tr(p)}</strong>${tr(p, 'description') ? html`<span class="desc">${tr(p, 'description')}</span>` : ''}${flavors(p)}${marks(p)}<span class="pr">${price(p)}</span></span>${photo ? html`<img src="${p.image}" alt="" loading="lazy">` : ''}${p.out ? html`<em class="off">${t('out')}</em>` : offer(p) ? html`<em class="off">${offer(p)}</em>` : ''}</button>`;
 }
 const dishes = list => html`<div class="dishes ${d.style.dish}">${list.map(p => dish(p, 'd'))}</div>`;
 
@@ -57,7 +61,7 @@ function draw() {
   const mine = d.categories.filter(c => !s.tabs || c.section === tab);
   if (!opened) opened = new Set(s.first ? tabs.map(x => d.categories.find(c => !s.tabs || c.section === x)?.id) : []);
   const words = norm(q.trim()), usable = Object.keys(TAGS).filter(k => d.products.some(p => p.tags.includes(k))), active = tags.filter(k => usable.includes(k)), finding = words || active.length;
-  const found = finding ? d.products.filter(p => active.every(k => p.tags.includes(k)) && (!words || norm(`${p.name} ${p.description} ${tr(p)} ${tr(p, 'description')} ${d.categories.find(c => c.id === p.category)?.name}`).includes(words))) : [];
+  const found = finding ? d.products.filter(p => active.every(k => p.tags.includes(k)) && (!words || norm(`${p.name} ${p.combo ? '' : asksOf(p, d.groups).filter(g => g.variety).flatMap(g => g.options).map(o => o.name).join(' ')} ${p.description} ${tr(p)} ${tr(p, 'description')} ${d.categories.find(c => c.id === p.category)?.name}`).includes(words))) : [];
   const shots = covers(), stars = s.stars ? d.stars.map(product).filter(Boolean) : [], ban = d.banner, langs = ['es', ...s.langs], title = d.headline || place;
   render(root, html`<header class="cab">${d.logo ? html`<img class="logo-c" src="${d.logo}" alt="${place}">` : html`<strong class="brand">${place}</strong>`}<span class="grow"></span>${ctx.table ? html`<span class="mesa-c">${t('table')} ${ctx.table}</span>` : ''}
       ${langs.length > 1 ? html`<div class="drop"><button class="lang" data-do="menu" data-v="lang" aria-expanded="${String(menu === 'lang')}" aria-label="${t('language')}">${mark('globe')}${lang.toUpperCase()}${icon('chev')}</button>${menu === 'lang' ? html`<div class="pop"><small>${t('language')}</small>${langs.map(l => html`<button data-do="lang" data-v="${l}" class="${l === lang ? 'on' : ''}">${LANGS[l]}${l === lang ? icon('check') : ''}</button>`)}</div>` : ''}</div>` : ''}</header>
@@ -87,17 +91,20 @@ addEventListener('popstate', () => [...document.querySelectorAll('dialog.lay')].
 
 function open(p) {
   if (!p) return;
-  const i = {product: p.id, qty: 1, mods: [], note: ''}, groups = p.groups.map(group).filter(Boolean).sort((a, b) => b.min - a.min), can = () => ordering() && !p.out;
+  const i = {product: p.id, qty: 1, mods: [], note: ''}, need = x => asksOf(x, d.groups);
+  if (p.combo) i.parts = p.combo.flatMap(c => Array.from({length: c.qty}, () => ({product: c.product, name: tr(product(c.product) || c), groups: c.groups, only: c.only, no: c.no, mods: [], note: ''})));
+  // En un combo, cada unidad responde sus propias preguntas.
+  const asks = i.parts ? i.parts.flatMap((u, n) => need(u).map(g => ({g, u, n, title: `${u.name}${i.parts.filter(x => x.product === u.product).length > 1 ? ` ${i.parts.slice(0, n + 1).filter(x => x.product === u.product).length}` : ''}: ${g.name}`}))) : need(p).map(g => ({g, u: i, n: '', title: g.name})), can = () => ordering() && !p.out;
   layer('plate', () => html`<button class="round" data-do="_close" aria-label="${t('close')}">${icon('back')}</button><div class="scroll">${p.image ? html`<img class="big-c" src="${p.image}" alt="${tr(p)}">` : html`<div class="gap"></div>`}
-      <div class="about">${p.out || offer(p) ? html`<em class="off">${p.out ? t('out') : offer(p)}</em>` : ''}<h2>${tr(p)}</h2><div class="pr">${price(p)}</div><hr>${tr(p, 'description') ? html`<p>${tr(p, 'description')}</p>` : ''}
-        ${p.tags.length ? html`<div class="tagrow">${p.tags.map(k => html`<span>${line(TAGS[k][0])}${tagName(k)}</span>`)}</div>` : ''}${p.allergens ? html`<p class="warn-c">${icon('alert')}${t('contains')}: ${p.allergens}</p>` : ''}
-        ${can() ? html`${groups.map(g => html`<div class="grp"><h3>${g.name}${g.min ? html` <small>${t('choose')} ${g.min}</small>` : ''}</h3><div>${g.options.map(o => html`<button data-do="mod" data-g="${g.id}" data-id="${o.id}" class="${i.mods.includes(o.id) ? 'on' : ''}" aria-pressed="${String(i.mods.includes(o.id))}">${o.name}${o.price ? ` +${money(o.price)}` : ''}</button>`)}</div></div>`)}<label class="grp"><h3>${t('note')}</h3><input data-input="note" maxlength="140" value="${i.note}" placeholder="${t('notePh')}"></label>` : ''}</div></div>
-      ${can() ? html`<footer><div class="qty"><button data-do="qty" data-n="-1" aria-label="${t('less')}">${icon('minus')}</button><b class="num">${i.qty}</b><button data-do="qty" data-n="1" aria-label="${t('more')}">${icon('plus')}</button></div><button class="cta grow" data-do="ok" ${groups.some(g => g.options.filter(o => i.mods.includes(o.id)).length < g.min) ? html`disabled` : ''}>${t('add')} · ${money(unit(i) * i.qty)}</button></footer>` : ''}`,
-    x => ({mod: el => { const g = group(+el.dataset.g), id = +el.dataset.id, on = i.mods.filter(m => g.options.some(o => o.id === m)); if (on.includes(id)) i.mods = i.mods.filter(m => m !== id); else { if (on.length >= g.max) i.mods = i.mods.filter(m => m !== on[0]); i.mods.push(id); } x.draw(); },
-      note: el => { i.note = el.value; }, qty: el => { i.qty = Math.max(1, Math.min(20, i.qty + +el.dataset.n)); x.draw(); }, ok: () => { cart.push(i); x.close(); draw(); toast(t('added')); }}), tr(p));
+      <div class="about">${p.out || offer(p) ? html`<em class="off">${p.out ? t('out') : offer(p)}</em>` : ''}<h2>${tr(p)}</h2><div class="pr">${price(p)}</div><hr>${tr(p, 'description') ? html`<p>${tr(p, 'description')}</p>` : ''}${p.combo ? html`<ul class="trae">${p.combo.map(c => html`<li><b>${c.qty}</b> ${tr(product(c.product) || c)}</li>`)}</ul>` : ''}
+        ${can() ? '' : flavors(p)}${p.tags.length ? html`<div class="tagrow">${p.tags.map(k => html`<span>${line(TAGS[k][0])}${tagName(k)}</span>`)}</div>` : ''}${p.allergens ? html`<p class="warn-c">${icon('alert')}${t('contains')}: ${p.allergens}</p>` : ''}
+        ${can() ? html`${asks.map(({g, u, n, title}) => html`<div class="grp"><h3>${title}${g.min ? html` <small>${t('choose')} ${g.min}</small>` : ''}</h3><div>${g.options.map(o => html`<button data-do="mod" data-n="${n}" data-g="${g.id}" data-id="${o.id}" class="${u.mods.includes(o.id) ? 'on' : ''}" aria-pressed="${String(u.mods.includes(o.id))}" ${o.out ? html`disabled` : ''}>${o.name}${o.out ? html` <small>${t('out')}</small>` : o.price ? ` +${money(o.price)}` : ''}</button>`)}</div></div>`)}<label class="grp"><h3>${t('note')}</h3><input data-input="note" maxlength="140" value="${i.note}" placeholder="${t('notePh')}"></label>` : ''}</div></div>
+      ${can() ? html`<footer><div class="qty"><button data-do="qty" data-n="-1" aria-label="${t('less')}">${icon('minus')}</button><b class="num">${i.qty}</b><button data-do="qty" data-n="1" aria-label="${t('more')}">${icon('plus')}</button></div><button class="cta grow" data-do="ok" ${asks.some(({g, u}) => g.options.filter(o => u.mods.includes(o.id)).length < g.min) ? html`disabled` : ''}>${t('add')} · ${money(unit(i) * i.qty)}</button></footer>` : ''}`,
+    x => ({mod: el => { const u = el.dataset.n === '' ? i : i.parts[el.dataset.n], g = group(+el.dataset.g), id = +el.dataset.id, on = u.mods.filter(m => g.options.some(o => o.id === m)); if (on.includes(id)) u.mods = u.mods.filter(m => m !== id); else { if (on.length >= g.max) u.mods = u.mods.filter(m => m !== on[0]); u.mods.push(id); } x.draw(); },
+      note: el => { i.note = el.value; }, qty: el => { i.qty = Math.max(1, Math.min(20, i.qty + +el.dataset.n)); x.draw(); }, ok: () => { i.parts?.forEach(u => { u.note = i.note; }); cart.push(i); x.close(); draw(); toast(t('added')); }}), tr(p));
 }
 function showCart() {
-  layer('plate cart', () => html`<button class="round" data-do="_close" aria-label="${t('close')}">${icon('back')}</button><div class="scroll"><div class="gap"></div><div class="about"><h2>${t('order')}</h2><p>${t('orderSub')}</p><div class="rows">${cart.map((i, n) => html`<div><b class="num">${i.qty}</b><span class="grow"><strong>${tr(product(i.product))}</strong><small>${[...i.mods.map(m => option(m).name), i.note].filter(Boolean).join(' · ')}</small></span><span class="num">${money(unit(i) * i.qty)}</span><button data-do="del" data-n="${n}" aria-label="${t('remove')}">${icon('trash')}</button></div>`)}</div></div></div><footer><button class="cta grow" data-do="send">${icon('send')}${t('send')} · ${money(total())}</button></footer>`,
+  layer('plate cart', () => html`<button class="round" data-do="_close" aria-label="${t('close')}">${icon('back')}</button><div class="scroll"><div class="gap"></div><div class="about"><h2>${t('order')}</h2><p>${t('orderSub')}</p><div class="rows">${cart.map((i, n) => html`<div><b class="num">${i.qty}</b><span class="grow"><strong>${tr(product(i.product))}</strong><small>${[...chosen(i).map(m => option(m).name), i.note].filter(Boolean).join(' · ')}</small></span><span class="num">${money(unit(i) * i.qty)}</span><button data-do="del" data-n="${n}" aria-label="${t('remove')}">${icon('trash')}</button></div>`)}</div></div></div><footer><button class="cta grow" data-do="send">${icon('send')}${t('send')} · ${money(total())}</button></footer>`,
     x => ({del: el => { cart.splice(el.dataset.n, 1); cart.length ? x.draw() : x.close(); draw(); }, send: async () => { await send(`${base}/order`, {items: cart}); cart = []; x.close(); draw(); toast(t('sent')); }}), t('order'));
 }
 function showPopup(p) {

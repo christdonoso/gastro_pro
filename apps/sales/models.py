@@ -2,6 +2,7 @@ from django.conf import settings
 from django.db import models
 
 from apps.salon.models import CHANNELS, Register
+from apps.team.services import business_day
 
 USER = settings.AUTH_USER_MODEL
 
@@ -11,6 +12,7 @@ class CashSession(models.Model):
     opened_by = models.ForeignKey(USER, null=True, on_delete=models.SET_NULL, related_name='+')
     closed_by = models.ForeignKey(USER, null=True, on_delete=models.SET_NULL, related_name='+')
     opening = models.PositiveIntegerField(default=0)
+    day = models.DateField(db_index=True, editable=False)  # jornada a la que pertenece, aunque se cierre al día siguiente
     opened_at = models.DateTimeField(auto_now_add=True)
     closed_at = models.DateTimeField(null=True, db_index=True)
     counted = models.PositiveIntegerField(null=True)
@@ -24,6 +26,7 @@ class CashSession(models.Model):
     def save(self, *args, **kwargs):
         if not self.register_id:
             self.register = Register.main()
+        self.day = self.day or business_day()
         super().save(*args, **kwargs)
 
     @classmethod
@@ -100,6 +103,22 @@ class Payment(models.Model):
     method = models.CharField(max_length=8, choices=METHODS)
     amount = models.PositiveIntegerField()
     fee = models.PositiveIntegerField(default=0)
+
+
+class Refund(models.Model):
+    """Dinero devuelto por un producto ya pagado. El cobro queda rebajado; aquí se guarda qué se devolvió y por qué."""
+    sale = models.ForeignKey(Sale, on_delete=models.CASCADE, related_name='refunds')
+    name = models.CharField(max_length=120)
+    qty = models.DecimalField(max_digits=9, decimal_places=4)
+    amount = models.PositiveIntegerField()  # sin propina
+    tip = models.PositiveIntegerField(default=0)
+    methods = models.JSONField(default=list)  # [{method, amount}]
+    reason = models.CharField(max_length=140)
+    user = models.ForeignKey(USER, null=True, on_delete=models.SET_NULL, related_name='+')
+    at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ('id',)
 
 
 class TipPayout(models.Model):

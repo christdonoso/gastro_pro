@@ -1,7 +1,7 @@
 import {$, bind, day, html, icon, money, plural, render, send, time, toast} from '../core.js';
 import {initial, place, poll, token} from './base.js';
 
-let d = initial, rating = 0, comment = '', phone = '', joining = false;
+let d = initial, rating = 0, service = 0, comment = '', phone = '', joining = false;
 const root = $('#root'), seat = new URLSearchParams(location.search).get('cuenta'), link = a => `/c/${token}/${a}${seat == null ? '' : `?cuenta=${encodeURIComponent(seat)}`}`, go = (a, data) => send(link(a), data).then(r => { d = r; draw(); return r; });
 const row = (l, v, cls = '') => html`<div class="row between ${cls}"><span>${l}</span><span class="num">${v}</span></div>`;
 
@@ -30,7 +30,7 @@ const google = () => d.review_url ? html`<a class="btn full" data-do="google" hr
 function opinion() {
   if (!d.lines.length) return '';
   if (d.survey) return html`<section class="card stack"><div class="note green">${icon('check')}<strong>Recibimos tu opinión. ¡Muchas gracias!</strong></div>${google()}</section>`;
-  return html`<section class="card stack"><div style="text-align:center"><h2>¿Cómo estuvo tu experiencia?</h2><span class="small mute">Tu evaluación es privada: solo la lee el equipo del local.</span></div><div class="rate" role="group" aria-label="Nota de 1 a 5">${[1, 2, 3, 4, 5].map(n => html`<button data-do="rate" data-n="${n}" class="${n <= rating ? 'on' : ''}" aria-label="${n} de 5">★</button>`)}</div>${rating ? html`<label class="field"><span>${rating <= 3 ? '¿Qué podemos mejorar?' : '¿Qué fue lo mejor?'}</span><textarea class="in" data-input="comment" maxlength="500" placeholder="Opcional">${comment}</textarea></label><button class="btn pri" data-do="survey">Enviar al local</button>` : ''}${google()}</section>`;
+  return html`<section class="card stack"><div style="text-align:center"><h2>¿Cómo estuvo el servicio?</h2><span class="small mute">Tu evaluación es privada: la lee el equipo del local${d.waiter ? `. ${d.waiter} la verá solo cuando la cuenta esté pagada` : ''}.</span></div><div class="rate" role="group" aria-label="Nota de 1 a 5">${[1, 2, 3, 4, 5].map(n => html`<button data-do="rate" data-n="${n}" class="${n <= rating ? 'on' : ''}" aria-label="${n} de 5">★</button>`)}</div>${rating ? html`${d.waiter ? html`<div style="text-align:center"><h3>¿Y la atención de ${d.waiter}?</h3><span class="small mute">Opcional</span></div><div class="rate sm" role="group" aria-label="Nota de la atención de 1 a 5">${[1, 2, 3, 4, 5].map(n => html`<button data-do="serve" data-n="${n}" class="${n <= service ? 'on' : ''}" aria-label="${n} de 5">★</button>`)}</div>` : ''}<label class="field"><span>${Math.min(rating, service || 5) <= 3 ? '¿Qué podemos mejorar?' : '¿Qué fue lo mejor?'}</span><textarea class="in" data-input="comment" maxlength="500" placeholder="Opcional">${comment}</textarea></label><button class="btn pri" data-do="survey">Enviar al local</button>` : ''}${google()}</section>`;
 }
 
 function draw() {
@@ -45,7 +45,8 @@ function draw() {
   ${points()}${opinion()}`);
 }
 bind(root, {
-  rate: el => { rating = +el.dataset.n; draw(); }, comment: el => { comment = el.value; }, survey: () => go('survey', {rating, comment}),
+  rate: el => { rating = +el.dataset.n; draw(); }, comment: el => { comment = el.value; }, survey: () => go('survey', {rating, service, comment}),
+  serve: el => { service = +el.dataset.n; draw(); },
   /** El comentario ya escrito se copia, para no redactarlo dos veces. El enlace se abre igual. */
   google: () => { if (comment.trim()) navigator.clipboard?.writeText(comment.trim()).then(() => toast('Copiamos tu comentario: pégalo en Google'), () => {}); },
   join: async f => { phone = new FormData(f).get('phone').trim(); const r = await go('join', {phone}); joining = !!r.unknown; if (joining) { draw(); root.querySelector('[name=name]')?.focus(); } },
